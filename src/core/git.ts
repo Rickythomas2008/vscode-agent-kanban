@@ -1,0 +1,69 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import { GitInfo } from '../types';
+
+let resolved: string | null | undefined;
+
+function candidates(): string[] {
+  const list: string[] = [];
+  if (process.env.GIT_EXE) list.push(process.env.GIT_EXE);
+  list.push('git', 'C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\cmd\\git.exe');
+  return list;
+}
+
+function gitExe(): string | null {
+  if (resolved !== undefined) return resolved;
+  for (const candidate of candidates()) {
+    try {
+      execFileSync(candidate, ['--version'], { stdio: 'ignore', windowsHide: true, timeout: 5000 });
+      resolved = candidate;
+      return candidate;
+    } catch {
+      // try next candidate
+    }
+  }
+  resolved = null;
+  return null;
+}
+
+function runGit(args: string[]): string | undefined {
+  const exe = gitExe();
+  if (!exe) return undefined;
+  try {
+    return execFileSync(exe, args, {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 8000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return undefined;
+  }
+}
+
+export function isGitAvailable(): boolean {
+  return gitExe() !== null;
+}
+
+export function readGitInfo(root: string): GitInfo | undefined {
+  if (!fs.existsSync(root)) return undefined;
+  let branch = runGit(['-C', root, 'rev-parse', '--abbrev-ref', 'HEAD']);
+  if (branch === undefined) {
+    // Repositories without commits cannot resolve HEAD; fall back to the symbolic ref.
+    branch = runGit(['-C', root, 'symbolic-ref', '--short', 'HEAD']);
+  }
+  if (branch === undefined) return undefined;
+
+  const status = runGit(['-C', root, 'status', '--porcelain']) ?? '';
+  const dirty = status.split(/\r?\n/).filter((line) => line.trim().length > 0).length;
+
+  const log = runGit(['-C', root, 'log', '-1', '--format=%cI%x1f%s']) ?? '';
+  const [date, subject] = log.trim().split('\x1f');
+
+  return {
+    branch: branch.trim() || 'HEAD',
+    dirty,
+    lastCommitDate: date?.trim() || undefined,
+    lastCommitSubject: subject?.trim() || undefined,
+  };
+}

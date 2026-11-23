@@ -1,0 +1,4 @@
+{
+  "kanbanAgent.runnerType": "mock",
+  "kanbanAgent.projectScm": "git"
+}

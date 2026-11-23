@@ -1,0 +1,11 @@
+src/**
+test/**
+node_modules/**
+tsconfig.json
+.gitignore
+**/*.map
+out/dashboard-test.html
+.kanban/**
+.opencode/**
+.vscode/**
+*.vsix

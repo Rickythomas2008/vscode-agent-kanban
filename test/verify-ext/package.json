@@ -1,0 +1,11 @@
+{
+  "name": "agent-progress-verify",
+  "displayName": "Agent Progress Verify Harness",
+  "description": "Temporary harness: probes which VS Code command/URI shape opens a Copilot agent session.",
+  "version": "0.0.1",
+  "publisher": "zefeng-local",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./e2e.js",
+  "activationEvents": ["onStartupFinished"],
+  "license": "MIT"
+}
