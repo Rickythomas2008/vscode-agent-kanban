@@ -84,7 +84,7 @@
             "D:\\GitHub",
             "F:\\数据库"
           ],
-          "description": "项目根目录列表。目录本身是项目（含 .git/AGENTS.md/package.json）则直接收录，否则收录其下一级子目录中的项目。"
+          "description": "项目根目录列表。目录本身是项目（含 .git/AGENTS.md/package.json/pyproject.toml/Cargo.toml/.copilot 任一）则直接收录，否则收录其下一级子目录中的项目。"
         },
         "agentProgress.sessionStateRoot": {
           "type": "string",
@@ -128,7 +128,7 @@
     "watch": "tsc -w -p ./",
     "cli": "node out/cli.js",
     "test": "npm run smoke",
-    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/extension.test.js",
+    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/todos.test.js test/extension.test.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "devDependencies": {

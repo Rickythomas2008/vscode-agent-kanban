@@ -153,6 +153,7 @@ function renderLayout(snapshot: Snapshot): string {
       <section class="column" aria-labelledby="column-progress">
         <h2 class="column-title" id="column-progress">项目进度<span class="column-count">${snapshot.projects.length}</span></h2>
         <main id="list">${projects}</main>
+        ${renderWarnings(snapshot)}
       </section>
       <section class="column column-runs" aria-labelledby="column-runs">
         <h2 class="column-title" id="column-runs">最近收工台账<span class="column-count">${snapshot.recentRuns.length}</span></h2>
@@ -168,10 +169,7 @@ function renderWarnings(snapshot: Snapshot): string {
 }
 
 export function renderHtml(snapshot: Snapshot | undefined, options: RenderOptions): string {
-  const body = snapshot
-    ? `${renderLayout(snapshot)}
-    ${renderWarnings(snapshot)}`
-    : '<div class="empty">正在扫描…</div>';
+  const body = snapshot ? renderLayout(snapshot) : '<div class="empty">正在扫描…</div>';
 
   const header = snapshot
     ? `<div class="meta">更新于 ${relativeTime(snapshot.generatedAt)} · ${snapshot.projects.length} 个项目 · ${
@@ -193,14 +191,19 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
     --bad: var(--vscode-charts-red, #f14c4c);
   }
   body {
+    display: flex;
+    flex-direction: column;
+    box-sizing: border-box;
+    height: 100vh;
     margin: 0;
-    padding: 10px 12px 24px;
+    padding: 10px 12px 8px;
+    overflow: hidden;
     font-family: var(--vscode-font-family);
     font-size: var(--vscode-font-size, 13px);
     color: var(--vscode-foreground);
     background: var(--vscode-sideBar-background, transparent);
   }
-  header { position: sticky; top: 0; z-index: 2; padding-bottom: 8px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
+  header { flex: 0 0 auto; padding-bottom: 8px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
   .title { font-weight: 600; font-size: 1.05em; }
   .meta, .muted { color: var(--vscode-descriptionForeground); }
   .row { display: flex; gap: 6px; margin-top: 8px; }
@@ -254,38 +257,40 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
   .run-time { flex: 0 0 auto; }
   .run-task { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .layout {
+    flex: 1 1 auto;
+    min-height: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    gap: 0 16px;
-    align-items: start;
+    grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr);
+    gap: 0;
   }
-  .column { min-width: 0; }
+  .column {
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding-bottom: 10px;
+  }
   .column + .column {
-    padding-left: 16px;
-    border-left: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, .28));
+    padding-top: 6px;
+    border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, .28));
   }
   .column-title {
+    position: sticky;
+    top: 0;
+    z-index: 1;
     display: flex;
     align-items: baseline;
     gap: 6px;
     margin: 0 0 6px;
+    padding: 2px 0 6px;
     font-size: .9em;
     font-weight: 600;
     text-transform: uppercase;
     letter-spacing: .04em;
     color: var(--vscode-descriptionForeground);
+    background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   }
   .column-count { font-size: .95em; font-weight: 400; letter-spacing: 0; opacity: .8; }
-  @media (max-width: 760px) {
-    .layout { grid-template-columns: minmax(0, 1fr); }
-    .column + .column {
-      margin-top: 12px;
-      padding-top: 12px;
-      padding-left: 0;
-      border-left: none;
-      border-top: 1px solid var(--vscode-widget-border, rgba(128, 128, 128, .28));
-    }
-  }
   .panel { margin-top: 14px; }
   .panel h2 { font-size: .9em; text-transform: uppercase; letter-spacing: .04em; color: var(--vscode-descriptionForeground); margin: 0 0 6px; }
   .panel.warn ul { margin: 0; padding-left: 18px; color: var(--warn); font-size: .85em; }

@@ -110,11 +110,12 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
     let todoSource: string | undefined;
     if (latest) {
       todos = readTodosFromDb(path.join(latest.dir, 'session.db'));
-      if (todos) todoSource = 'session.db';
+      if (todos && todos.total > 0) todoSource = 'session.db';
     }
-    if (!todos) {
+    // An empty todos table means this session never used todos; fall back to project-local sources.
+    if (!todos || todos.total === 0) {
       const local = readProjectTodos(project.root);
-      if (local) {
+      if (local && local.counts.total > 0) {
         todos = local.counts;
         todoSource = local.source;
       }
