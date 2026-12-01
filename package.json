@@ -1,14 +1,36 @@
 {
   "name": "agent-progress-kanban",
   "displayName": "Agent 项目进度看板",
-  "description": "聚合多个项目的 agent 会话、待办进度、Git 状态与收工台账，在 VS Code 侧边栏查看项目进度。",
-  "version": "0.1.1",
+  "description": "在 VS Code 编辑器标签页查看多个项目的 Agent、待办、Git 与交付进度。",
+  "version": "0.2.0",
   "publisher": "zefeng",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
+  "icon": "media/marketplace-icon.png",
+  "homepage": "https://github.com/Rickythomas2008/vscode-agent-kanban#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Rickythomas2008/vscode-agent-kanban.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Rickythomas2008/vscode-agent-kanban/issues"
+  },
+  "keywords": [
+    "kanban",
+    "project-management",
+    "dashboard",
+    "agent",
+    "copilot",
+    "progress",
+    "tasks"
+  ],
   "engines": {
     "vscode": "^1.90.0"
   },
+  "extensionKind": [
+    "ui"
+  ],
   "categories": [
+    "Visualization",
     "Other"
   ],
   "main": "./out/extension.js",
@@ -25,7 +47,7 @@
       "activitybar": [
         {
           "id": "agentProgress",
-          "title": "项目进度",
+          "title": "项目进度看板",
           "icon": "media/icon.svg"
         }
       ]
@@ -34,7 +56,7 @@
       "agentProgress": [
         {
           "id": "agentProgress.dashboard",
-          "name": "进度看板",
+          "name": "项目进度",
           "type": "webview"
         }
       ]
@@ -47,7 +69,8 @@
       },
       {
         "command": "agentProgress.openPanel",
-        "title": "在新标签页打开进度看板"
+        "title": "打开项目进度看板",
+        "icon": "$(open-preview)"
       },
       {
         "command": "agentProgress.openSession",
@@ -80,11 +103,8 @@
           "items": {
             "type": "string"
           },
-          "default": [
-            "D:\\GitHub",
-            "F:\\数据库"
-          ],
-          "description": "项目根目录列表。目录本身是项目（含 .git/AGENTS.md/package.json/pyproject.toml/Cargo.toml/.copilot 任一）则直接收录，否则收录其下一级子目录中的项目。"
+          "default": [],
+          "description": "项目根目录列表。留空时仍会从 Copilot 会话发现项目；配置目录后，目录本身若是项目则直接收录，否则扫描其下一级子目录。"
         },
         "agentProgress.sessionStateRoot": {
           "type": "string",
@@ -114,11 +134,35 @@
           "minimum": 1,
           "description": "会话在该小时数内有更新则计为活跃。"
         },
+        "agentProgress.runningWindowMinutes": {
+          "type": "number",
+          "default": 30,
+          "minimum": 1,
+          "description": "会话在该分钟数内有实际活动（会话记录或 session.db 写入）则计为运行中，并计入「进行中」泳道。"
+        },
+        "agentProgress.progressCheckSeconds": {
+          "type": "number",
+          "default": 300,
+          "minimum": 0,
+          "description": "兜底检查间隔（秒），0 表示关闭定时检查。默认 300 秒；有会话正在运行时改用 activeCheckSeconds，文件变化时还会立即刷新。"
+        },
+        "agentProgress.activeCheckSeconds": {
+          "type": "number",
+          "default": 20,
+          "minimum": 0,
+          "description": "有会话正在运行时，看板每隔多少秒自动复查一次（默认 20 秒）；0 表示只依赖文件变化和兜底检查。"
+        },
+        "agentProgress.watchSessionFiles": {
+          "type": "boolean",
+          "default": true,
+          "description": "监听会话状态目录与团队记忆目录的文件变化，写入后约 1–2 秒自动刷新看板，不必等定时检查。"
+        },
         "agentProgress.refreshIntervalMinutes": {
           "type": "number",
           "default": 5,
           "minimum": 0,
-          "description": "自动刷新间隔（分钟），0 表示关闭自动刷新。"
+          "deprecationMessage": "已由 agentProgress.progressCheckSeconds 取代（300 秒 = 5 分钟）。",
+          "description": "旧版自动刷新间隔（分钟）；仅当未设置 progressCheckSeconds 时生效。"
         }
       }
     }
@@ -128,7 +172,7 @@
     "watch": "tsc -w -p ./",
     "cli": "node out/cli.js",
     "test": "npm run smoke",
-    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/todos.test.js test/extension.test.js",
+    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/todos.test.js test/render.test.js test/release.test.js test/extension.test.js test/watch.test.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "devDependencies": {

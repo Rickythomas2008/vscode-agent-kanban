@@ -12,7 +12,7 @@ function argValue(name: string): string | undefined {
 
 function roots(): string[] {
   const raw = argValue('roots');
-  if (!raw) return [path.join('D:', 'GitHub'), path.join('F:', '数据库')];
+  if (!raw) return [];
   return raw
     .split(';')
     .map((item) => item.trim())
@@ -26,6 +26,7 @@ const snapshot = collectSnapshot({
   sessionLimit: Number(argValue('session-limit') ?? 300),
   runLimit: Number(argValue('run-limit') ?? 200),
   activeWindowHours: Number(argValue('active-hours') ?? 24),
+  runningWindowMinutes: Number(argValue('running-minutes') ?? 30),
 });
 
 const htmlTarget = argValue('html');

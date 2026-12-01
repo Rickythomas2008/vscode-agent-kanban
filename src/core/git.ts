@@ -45,7 +45,25 @@ export function isGitAvailable(): boolean {
   return gitExe() !== null;
 }
 
+/**
+ * `git status` costs a process spawn per project, and the dashboard now refreshes every few seconds
+ * while a session works. Reuse a recent result so repeated scans stay cheap; a short TTL keeps the
+ * dirty count close enough to reality.
+ */
+const GIT_CACHE_TTL_MS = 15000;
+const gitCache = new Map<string, { at: number; info: GitInfo | undefined }>();
+
 export function readGitInfo(root: string): GitInfo | undefined {
+  const cached = gitCache.get(root);
+  if (cached && Date.now() - cached.at < GIT_CACHE_TTL_MS) return cached.info;
+
+  const info = readGitInfoUncached(root);
+  if (gitCache.size > 200) gitCache.clear();
+  gitCache.set(root, { at: Date.now(), info });
+  return info;
+}
+
+function readGitInfoUncached(root: string): GitInfo | undefined {
   if (!fs.existsSync(root)) return undefined;
   let branch = runGit(['-C', root, 'rev-parse', '--abbrev-ref', 'HEAD']);
   if (branch === undefined) {

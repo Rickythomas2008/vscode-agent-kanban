@@ -5,9 +5,13 @@ import { defaultMemoryRoot, defaultSessionStateRoot, isScratchPath, normalizeKey
 import { readGitInfo } from './git';
 import { scanRuns } from './runs';
 import { scanSessions } from './sessions';
-import { readProjectTodos, readTodosFromDb } from './todos';
+import { TodoEntry, mergeSessionTodos, readProjectTodos, readTodoEntries } from './todos';
+
 
 const PROJECT_MARKERS = ['.git', 'AGENTS.md', 'package.json', 'pyproject.toml', 'Cargo.toml', '.copilot'];
+/** Cap session databases read per project so a long project history does not slow every refresh. */
+const MAX_TODO_SESSIONS = 12;
+
 
 function isProjectDir(dir: string): boolean {
   return PROJECT_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)));
@@ -55,9 +59,10 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
   const sessionLimit = options.sessionLimit ?? 300;
   const runLimit = options.runLimit ?? 200;
   const activeWindowHours = options.activeWindowHours ?? 24;
+  const runningWindowMinutes = options.runningWindowMinutes ?? 30;
   const now = Date.now();
 
-  const sessionScan = scanSessions(sessionStateRoot, sessionLimit, activeWindowHours, now);
+  const sessionScan = scanSessions(sessionStateRoot, sessionLimit, activeWindowHours, now, runningWindowMinutes);
   warnings.push(...sessionScan.warnings);
   const runScan = scanRuns(memoryRoot, runLimit);
   warnings.push(...runScan.warnings);
@@ -74,6 +79,7 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
       root,
       sessions: [],
       activeSessions: 0,
+      runningSessions: 0,
       lastActivity: '',
       runs: [],
     };
@@ -98,6 +104,17 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
   for (const project of projects.values()) {
     project.sessions.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
     project.activeSessions = project.sessions.filter((session) => session.active).length;
+    project.runningSessions = project.sessions.filter((session) => session.live).length;
+    const running = project.sessions.find((session) => session.live);
+    if (running) {
+      project.current = {
+        sessionId: running.id,
+        title: running.title.trim() || `会话 ${running.id.slice(0, 8)}`,
+        cwd: running.cwd,
+        updatedAt: running.updatedAt,
+        attached: Boolean(running.attached),
+      };
+    }
 
     const git = readGitInfo(project.root);
     if (git) {
@@ -106,11 +123,29 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
     }
 
     const latest = project.sessions[0];
-    let todos;
-    let todoSource: string | undefined;
-    if (latest) {
-      todos = readTodosFromDb(path.join(latest.dir, 'session.db'));
-      if (todos && todos.total > 0) todoSource = 'session.db';
+    // A project's work is spread over many conversations; reading only the newest session.db hid
+    // everything already completed elsewhere in the same project. Aggregate the recently active
+    // sessions instead, oldest first so a resumed session's copy of a todo id wins.
+    const recent = project.sessions.slice(0, MAX_TODO_SESSIONS).filter((session) => session.active);
+    const groups: TodoEntry[][] = [];
+    let contributingSessions = 0;
+    for (const session of recent.reverse()) {
+      const entries = readTodoEntries(path.join(session.dir, 'session.db'));
+      if (!entries || entries.length === 0) continue;
+      groups.push(entries);
+      contributingSessions += 1;
+    }
+    let todos = contributingSessions > 0 ? mergeSessionTodos(groups) : undefined;
+    let todoSource: string | undefined = contributingSessions > 0 ? 'session.db' : undefined;
+    if (contributingSessions === 0 && latest) {
+      // Idle project: keep showing what its last conversation recorded instead of dropping to
+      // "untracked" just because nothing ran in the active window.
+      const entries = readTodoEntries(path.join(latest.dir, 'session.db'));
+      if (entries && entries.length > 0) {
+        todos = mergeSessionTodos([entries]);
+        todoSource = 'session.db';
+        contributingSessions = 1;
+      }
     }
     // An empty todos table means this session never used todos; fall back to project-local sources.
     if (!todos || todos.total === 0) {
@@ -118,17 +153,20 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
       if (local && local.counts.total > 0) {
         todos = local.counts;
         todoSource = local.source;
+        contributingSessions = 0;
       }
     }
     if (todos && todos.total > 0) {
       project.todos = todos;
       project.todoSource = todoSource;
+      if (todoSource === 'session.db') project.todoSessions = contributingSessions;
     }
 
     project.runs = matchRuns(project.name, runScan.runs, 5);
 
     const candidates: number[] = [];
     if (latest) candidates.push(Date.parse(latest.updatedAt));
+    if (project.current) candidates.push(Date.parse(project.current.updatedAt));
     if (git?.lastCommitDate) candidates.push(Date.parse(git.lastCommitDate));
     const valid = candidates.filter((value) => Number.isFinite(value));
     project.lastActivity = valid.length ? new Date(Math.max(...valid)).toISOString() : '';
@@ -163,8 +201,11 @@ export function summarize(snapshot: Snapshot): Record<string, unknown> {
       dirty: project.git?.dirty ?? 0,
       sessions: project.sessions.length,
       activeSessions: project.activeSessions,
+      runningSessions: project.runningSessions,
+      current: project.current ?? null,
       todos: project.todos ?? null,
       todoSource: project.todoSource ?? null,
+      todoSessions: project.todoSessions ?? null,
       lastActivity: project.lastActivity,
       runs: project.runs.length,
     })),

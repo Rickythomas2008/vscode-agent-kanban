@@ -5,6 +5,7 @@ tsconfig.json
 .gitignore
 **/*.map
 out/dashboard-test.html
+PUBLISHING.md
 .kanban/**
 .opencode/**
 .vscode/**

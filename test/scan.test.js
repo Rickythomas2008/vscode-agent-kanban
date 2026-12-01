@@ -23,6 +23,7 @@ test('cli summary reports projects and sessions consistently', () => {
   for (const project of summary.projects) {
     assert.ok(project.name, 'project name missing');
     assert.ok(project.activeSessions <= project.sessions, 'active sessions exceed total');
+    assert.ok(project.runningSessions <= project.activeSessions, 'running sessions exceed active sessions');
     if (project.todos) {
       const { pending, inProgress, done, blocked, total } = project.todos;
       assert.strictEqual(pending + inProgress + done + blocked, total, 'todo buckets must sum to total');

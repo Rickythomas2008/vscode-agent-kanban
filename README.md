@@ -1,91 +1,83 @@
-# vscode-agent-kanban
+# Agent 项目进度看板
 
-在 VS Code 里一眼看到「多个项目现在做到哪一步」——聚合 agent 会话、待办进度、Git 状态与收工台账，只读本地数据，不上传任何内容。
+在 VS Code 编辑器标签页查看多个项目的 Agent 会话、待办、Git 状态与近期交付。Dashboard 只读本地数据，不将数据上传到网络。
 
-## 为什么自建
-
-试过 `disrei.vscode-kanban-agent`（OpenCode Kanban Board）：看板好看，但它是 **OpenCode 编排器**——必须有 OpenCode 服务与 Token，卡片与真实项目/会话无映射，配置项零文档，跨项目视图也不存在。本扩展只做一件事：把已经在磁盘上的真实进度数据（会话、todo、收工记录、Git）汇总成一个可筛选的看板。
+English: A read-only, local-first Kanban dashboard for project activity, todos, Git status, and recent agent runs in VS Code.
 
 ## 功能
 
-| 区域 | 内容 |
-|---|---|
-| 版面 | 上下两个独立滚动区：上「项目进度」（项目卡片），下「最近收工台账」，两区各自滚动、标题吸顶，互不挤占 |
-| 顶部工具条 | 更新于时间 + 项目/收工计数；关键词筛选（匹配名称、路径、分支）；刷新按钮 |
-| 项目卡片 | 名称、路径、Git 分支、未提交文件数、活跃会话数；点名称/路径 → 在新窗口打开该项目文件夹（已在当前窗口则定位到资源管理器） |
-| 会话列表 | 每个项目最近 4 个会话（标题 + 更新时间，绿点=活跃窗口内，默认 24h，由 `activeWindowHours` 控制）；多于 4 个时显示「另有 N 个更早会话」；点一行 → 在编辑器标签页打开该 Copilot 会话 |
-| 待办进度 | 四色进度条 + 待办/进行/完成/阻塞计数 + 数据来源 |
-| 收工台账 | 右栏列出最近 12 条 `run.json`（agent / 任务 / outcome / 时间）；项目卡片内另按项目名匹配最多 3 条相关记录 |
-| 导出 | 命令面板「导出进度快照 (JSON)」把当前聚合结果（`Snapshot`）保存为 JSON |
-| 扫描提示 | 目录不存在、无法读取等降级信息 |
+- VS Code 启动后在编辑器标签页打开 Dashboard；Activity Bar 的 **项目进度看板** 入口可查看侧栏看板，并用视图标题栏按钮重新打开编辑器标签页或刷新。
+- 近实时刷新：监听会话状态目录和团队记忆目录，会话一写入（transcript、session.db、收工记录）就自动刷新看板，约 1–2 秒生效；有会话正在运行时每 20 秒再复查一次，无会话运行时按 `progressCheckSeconds`（默认 300 秒）兜底检查。状态栏显示上次检查时间与运行中的会话数。
+- 刷新采用原地更新：只替换看板主体，保留筛选关键词与滚动位置，不会把视图弹回顶部。
+- Kanban 泳道：待办、进行中、已阻塞、已完成、未跟踪。
+- 按项目查看 Git 分支、未提交变更、待办统计、活跃会话与近期交付。
+- 过滤项目与任务；可打开项目目录或 Copilot 会话。
+- 导出聚合进度快照 JSON。
+- 数据只在本机扫描；不需要账号、API key 或远端服务。
 
-### 会话链接实现方式（实测）
+### 项目状态推导
 
-点会话行时按顺序尝试，编辑器路径每步都验证「真的出现了新的会话标签页」：
+项目卡片按已有数据归列，不创建或改写任务：阻塞待办优先；全部待办完成则归「已完成」；否则有进行中待办或运行中会话则归「进行中」；有其他待办则归「待办」；无待办数据则归「未跟踪」。session 数据库中标为阻塞、但其记录的全部前置任务已完成的待办，会按待办状态统计，避免依赖完成后仍残留阻塞。此推导只用于展示，不回写数据库。WIP 数量是进行中项目数的提示，不是任务吞吐或团队绩效指标。
 
-1. `workbench.action.chat.openSessionInEditorGroup` + `agent-host-session://local/<sessionId>`（VS Code 1.144 实测可开出会话标签页）
-2. 同上 + `agent-host-copilotcli://local/<sessionId>`
-3. 同上 + `vscode-chat-session://local/<base64url(sessionId)>`
+会话活动时间取 `workspace.yaml` 的 `updated_at`、会话记录 `events.jsonl`、`session.db`（含 `-wal`/`-shm`）与会话目录时间中最新的一项：`updated_at` 只在工作区变更时重写，恢复旧会话时会明显滞后。正在工作的宿主会在会话目录留下 `inuse.<pid>.lock`，只要该进程仍存在，会话即计为「运行中」——这比时间窗口更准，尤其是 transcript 暂时安静时。近 24 小时内有活动的会话记为「近 24h 活跃」，近 `runningWindowMinutes`（默认 30 分钟）内有实际写入的会话也记为「运行中」，只有运行中会话才把项目推入「进行中」泳道。项目卡片会显示「正在执行」的会话标题。
 
-会话所属项目不是当前窗口打开的文件夹时，先试 `workbench.action.chat.openSessionInAgentsWindow`（该路径无法从标签页核对，只记录命令结果），然后再回到上面的编辑器路径。全部失败 → 复制会话链接（弹窗可改为仅复制会话 ID）并打开项目文件夹。
+项目待办按最近活跃的会话聚合：同一项目常有多个并行会话，只读最新一条会把别处已完成的工作算成未开始。聚合以 `session.db` 中待办的 id 合并，较新会话的同 id 状态覆盖较旧记录；超出活跃窗口的历史会话不计入，只有在没有活跃会话时才回落到该项目最近一条会话的待办。
 
-命令面板另有 `打开 Copilot 会话`（`agentProgress.openSession`），可传参或从列表选。
 
-## 数据源（全部本地只读）
+### 本地数据与隐私
 
-| 来源 | 路径 | 取什么 |
-|---|---|---|
-| Copilot 会话状态 | `%USERPROFILE%\.copilot\session-state\<id>\workspace.yaml` | cwd / git_root / branch / repository / 会话标题 / 更新时间 |
-| 会话待办 | `…\session-state\<id>\session.db`（SQLite `todos` 表，只读每个项目**最近**一个会话） | pending / in_progress / done / blocked 计数；表为空时继续用下面的项目本地待办 |
-| 团队记忆收工 | `%USERPROFILE%\.copilot\memory\agents\*\runs\*\run.json` | agent / task / outcome / closed_at / summary |
-| 项目本地待办 | `<repo>\.copilot\todos.json`、`TODO.md`、`AGENTS.md` | 复选框计数（`.copilot/todos.json` 按 `status` 字段计数） |
-| Git | `git -C <repo>`（status / log / branch） | 分支、未提交数、最近提交时间（用于「最近活动」排序） |
+扩展仅读取这些来源（按配置及本机可用情况）：
 
-`session.db` 读取优先用宿主 Node 的 `node:sqlite`；宿主不支持时自动回退到 `node -e` 子进程，再回退到 Electron 自带 Node（`ELECTRON_RUN_AS_NODE=1`），都不行就跳过（记为无待办数据）。
+- Copilot session-state 中的工作区路径、会话标题、分支和更新时间；相关 session 数据库中的 todo 状态。
+- 用户配置的项目根目录中的 Git 分支、未提交文件数与最近提交。
+- 项目 `.copilot/todos.json`、`TODO.md` 或 `AGENTS.md` 中的待办。
+- 可选的 Copilot memory `agents/*/runs/*/run.json` 交付记录。
 
-项目卡片内的收工记录按项目名（≥3 字符）在 `task`/`summary`/`slug` 中做子串匹配，项目名与任务描述不对应时匹配不到属正常。
+读取的数据用于本机 Dashboard 与用户主动导出的 JSON。插件本身不发送遥测、不上传数据。项目扫描根目录默认为空；Copilot 会话仍可用于发现关联项目。用户可在 Settings 中配置 `agentProgress.projectRoots`、`agentProgress.sessionStateRoot` 和 `agentProgress.memoryRoot`。
+
+> **兼容性说明：** 打开 Copilot 会话依赖 VS Code 提供的会话命令与 URI scheme；VS Code 可能改变这些接口。若无法打开会话，扩展会提供复制会话链接或打开项目目录的回退选项。
 
 ## 使用
 
-1. 安装：`code --install-extension agent-progress-kanban-0.1.1.vsix`
-2. 活动栏点 **项目进度**（或在命令面板执行 `刷新进度`）。
-3. 需要更大空间时执行 `在新标签页打开进度看板`。
+1. 安装扩展并重载 VS Code。
+2. Dashboard 会在启动时打开；关闭后点击 Activity Bar 的 **项目进度看板**，再用视图标题栏按钮重开编辑器标签页。
+3. 如需查看项目目录中的待办，在 Settings 中添加 `agentProgress.projectRoots`。
 
-## 配置（`Settings → agentProgress`）
+## 设置
 
-| 设置 | 默认 | 说明 |
-|---|---|---|
-| `projectRoots` | `D:\GitHub`、`F:\数据库` | 根目录本身是项目则直接收录，否则收录下一级子目录中的项目（`.git`/`AGENTS.md`/`package.json`/`pyproject.toml`/`Cargo.toml`/`.copilot` 任一存在即算项目，每个根目录最多收录 80 个子目录） |
-| `sessionStateRoot` | 空（自动） | 会话状态目录 |
-| `memoryRoot` | 空（自动） | 团队记忆目录 |
-| `sessionLimit` | 300 | 最多扫描的会话数 |
-| `runLimit` | 200 | 最多读取的收工记录数 |
-| `activeWindowHours` | 24 | 活跃会话判定窗口 |
-| `refreshIntervalMinutes` | 5 | 自动刷新间隔，0 关闭 |
+| 设置 | 默认值 | 说明 |
+|---|---:|---|
+| `agentProgress.projectRoots` | `[]` | 扫描根目录。根目录自身是项目时直接收录，否则扫描其一级子目录。 |
+| `agentProgress.sessionStateRoot` | 自动 | Copilot session-state 目录。 |
+| `agentProgress.memoryRoot` | 自动 | Copilot memory 目录。 |
+| `agentProgress.sessionLimit` | 300 | 扫描的最近会话数。 |
+| `agentProgress.runLimit` | 200 | 读取的最近交付记录数。 |
+| `agentProgress.activeWindowHours` | 24 | 会话活跃时间窗口。 |
+| `agentProgress.runningWindowMinutes` | 30 | 会话在该分钟数内有实际活动时计为「运行中」，并计入「进行中」泳道。 |
+| `agentProgress.progressCheckSeconds` | 300 | 兜底检查间隔（秒），0 关闭。有会话运行或文件变化时不等它。 |
+| `agentProgress.activeCheckSeconds` | 20 | 有会话正在运行时额外复查的间隔（秒），0 关闭。 |
+| `agentProgress.watchSessionFiles` | `true` | 监听会话状态与团队记忆目录，文件写入后约 1–2 秒自动刷新。 |
+| `agentProgress.refreshIntervalMinutes` | 5 | 已弃用，仅当未设置 `progressCheckSeconds` 时生效。 |
 
-## 开发与验证
+## 命令
 
-```powershell
-npm install
-npm run compile      # tsc
-npm test             # 编译 + 7 个测试（CLI 快照 / HTML / 会话 URI / 待办回退 / 扩展激活与点击链路）
-node out/cli.js      # 打印聚合摘要 JSON
-node out/cli.js --full                    # 完整快照
-node out/cli.js --html out/dashboard.html # 生成静态看板
-npm run package      # 打包 VSIX
+- **打开项目进度看板**
+- **刷新进度**
+- **打开 Copilot 会话**
+- **导出进度快照 (JSON)**
+
+## 开发
+
+需要 Node.js 与 npm。
+
+```sh
+npm ci
+npm test
+npm run package
 ```
 
-CLI 另支持覆盖本机默认值：`--roots "D:\GitHub;F:\数据库"`、`--sessions <dir>`、`--memory <dir>`、`--session-limit 300`、`--run-limit 200`、`--active-hours 24`。
+版本记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-F5 可直接进入扩展开发宿主调试（`.vscode/launch.json`）。
+## 许可
 
-`test/verify-ext/` 是临时探针扩展：在开发宿主里实测「哪个命令 + 哪种 URI 能真开出会话标签页」，用于确定会话链接协议（已跑通，结果 `agent-host-session://local/<id>`）。
-
-## 路线
-
-- [x] v0.1.0：会话 + todo + Git + 收工台账聚合，侧边栏与标签页面板
-- [x] v0.1.1：项目/会话可点击跳转（开文件夹、开会话），会话打开结果自校验
-- [ ] 项目级人工 todo（`.copilot/todos.json` 写入与勾选）
-- [ ] 会话运行中状态（读 `events.jsonl` 的活动任务）
-- [ ] 按阶段/里程碑分组与趋势（每天快照对比）
-- [ ] 多工作区 root 树形展示与自定义排序
+MIT，详见 [LICENSE](LICENSE)。
