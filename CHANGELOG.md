@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.8.0 - 2026-12-29
+
+- 插件启用 / 打开 Dashboard 时默认显示 **任务看板** 标签页：`renderHtml` 初始把 `data-tab="tasks"` 置为 active 并隐藏 `#view-progress`，webview 客户端默认 `tab: 'tasks'` 并在 init 调 `setTab(state.tab)` 应用；「项目进度」标签页仍可一键切换（任务看板默认视图下不再自动聚焦隐藏的项目筛选框）。基于 0.7.0 调和（reconcile）PR #2，保留 0.7.0 的刷新 / 排期 / Issues 改动。
+
 ## 0.7.0 - 2026-12-29
 
 - **待办池 / 本周待办分类与排期**：`待办池` 作为总池与第一步认领队列，按卡片首次录入时间（`createdAt`）FIFO 排队，最老的先执行（卡片显示 `队列 #N`，待办池列按 FIFO 展示与存储）；`本周待办` 作为储备与排期，按周容量自动分类：`周容量 = floor(有效并发 × 每周工时 ÷ 平均任务时长)`，有效并发 = `min(teamConcurrency, rosterSize × agentConcurrency)`，平均任务时长取历史完成卡片 `claim/delegate → execute/accept` 时长均值（无历史用 `scheduleDefaultTaskHours`），每周工时默认 168h（24×7）。已占用容量 = 本周已完成 + 评审/验收 + 进行中 + 待办里已领取；超空位的未领取卡片（最新优先）退回待办池，再从待办池按 FIFO 补足空位，自动写 `schedule` 活动。

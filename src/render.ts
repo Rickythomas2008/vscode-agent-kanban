@@ -1027,14 +1027,14 @@ ${TASK_BOARD_CSS}
   <div class="header-top">
     <div class="title">进度总览</div>
     <nav class="view-tabs" role="tablist" aria-label="看板视图">
-      <button type="button" class="view-tab active" data-tab="progress" role="tab">项目进度</button>
-      <button type="button" class="view-tab" data-tab="tasks" role="tab">任务看板</button>
+      <button type="button" class="view-tab" data-tab="progress" role="tab">项目进度</button>
+      <button type="button" class="view-tab active" data-tab="tasks" role="tab">任务看板</button>
     </nav>
   </div>
   <div class="meta" id="meta">${escapeHtml(content.summary)}</div>
 </header>
 <div id="content">
-  <div id="view-progress">
+  <div id="view-progress" hidden>
     <div class="row progress-tools">
       <input id="filter" type="search" placeholder="筛选项目…" aria-label="筛选项目">
       <button id="team-toggle" type="button" aria-pressed="false">团队</button>

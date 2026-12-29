@@ -24,7 +24,7 @@
     calCursor: new Date(),
     activeCardId: null,
     dragJustEnded: 0,
-    tab: 'progress',
+    tab: 'tasks',
     teamOpen: false,
     filters: { q: '', assignee: '' }
   };
@@ -1355,7 +1355,7 @@
     var filter = $('#filter');
     if (filter) {
       filter.addEventListener('input', applyProgressFilter);
-      filter.focus();
+      if (state.tab === 'progress') filter.focus();
     }
     $$('#refresh, #t-refresh').forEach(function (button) {
       button.addEventListener('click', function () { post({ type: 'refresh' }); });
@@ -1419,6 +1419,7 @@
     renderPresetSelect();
     applyTeamView();
     applyProgressFilter();
+    setTab(state.tab);
     post({ type: 'getBoard' });
   }
 
