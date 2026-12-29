@@ -1,28 +1,40 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { AgentHostIndex, AGENT_HOST_DB, readAgentHostIndex } from './core/chatSessions';
 import { defaultMemoryRoot, defaultSessionStateRoot } from './core/env';
 import { collectSnapshot } from './core/scan';
-import { SESSION_LINK_SCHEME, isSessionId, sessionUriCandidates } from './core/sessionUri';
+import { resolveTaskBoardLocation } from './core/taskBoard';
+import {
+  CLI_SESSION_SCHEME,
+  isSessionId,
+  isSessionScheme,
+  OPEN_SESSION_AGENTS_WINDOW,
+  OPEN_SESSION_EDITOR,
+  sessionLink,
+  sessionUriCandidates,
+} from './core/sessionUri';
 import { renderContent, renderHtml } from './render';
 import { Snapshot } from './types';
 
-const OPEN_SESSION_EDITOR = 'workbench.action.chat.openSessionInEditorGroup';
-const OPEN_SESSION_AGENTS_WINDOW = 'workbench.action.chat.openSessionInAgentsWindow';
+/** No catalog means no owner hint; every lookup then falls back to the session folder id. */
+const EMPTY_INDEX: AgentHostIndex = { owners: new Map(), registered: new Set(), source: 'none' };
 /** Quiet period after a watched file change before scanning. */
 const WATCH_DEBOUNCE_MS = 1200;
 /** A busy session rewrites its transcript constantly; keep scans at least this far apart. */
 const WATCH_MIN_INTERVAL_MS = 5000;
-
-function sessionLink(sessionId: string): string {
-  return `${SESSION_LINK_SCHEME}://local/${sessionId}`;
-}
 
 type WebviewMessage = { type?: string; path?: string; sessionId?: string; root?: string; title?: string };
 
 function sameFolder(a: string, b: string): boolean {
   if (!a || !b) return false;
   return path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+}
+
+/** `agent-host.db` sits beside every extension's global storage folder. */
+function agentHostDbPath(context: vscode.ExtensionContext): string | undefined {
+  const storage = context.globalStorageUri?.fsPath;
+  return storage ? path.join(path.dirname(storage), AGENT_HOST_DB) : undefined;
 }
 
 class Dashboard implements vscode.WebviewViewProvider {
@@ -40,10 +52,13 @@ class Dashboard implements vscode.WebviewViewProvider {
   private lastCheckAt = 0;
   private panelReady = false;
   private viewReady = false;
+  private indexCache: { path: string; mtimeMs: number; index: AgentHostIndex } | undefined;
 
   constructor(
     private readonly output: vscode.OutputChannel,
     private readonly status: vscode.StatusBarItem,
+    /** Path of `agent-host.db`, which maps a session folder id to the chat that owns it. */
+    private readonly agentHostDb?: string,
   ) {}
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -79,13 +94,14 @@ class Dashboard implements vscode.WebviewViewProvider {
         runLimit: config.get<number>('runLimit', 200),
         activeWindowHours: config.get<number>('activeWindowHours', 24),
         runningWindowMinutes: config.get<number>('runningWindowMinutes', 30),
+        taskBoardPath: config.get<string>('taskBoardPath', ''),
       });
       this.lastCheckAt = Date.now();
       const running = this.snapshot.projects.reduce((sum, project) => sum + project.runningSessions, 0);
       this.output.appendLine(
         `[${new Date(this.lastCheckAt).toISOString()}] scan ok: ${this.snapshot.projects.length} projects, ${running} running sessions, ${
           this.snapshot.recentRuns.length
-        } runs, ${this.snapshot.warnings.length} warnings, ${Date.now() - started} ms (${reason})`,
+        } runs, ${this.snapshot.liveTodos.length} live todos, ${this.snapshot.warnings.length} warnings, ${Date.now() - started} ms (${reason})`,
       );
       for (const warning of this.snapshot.warnings) this.output.appendLine(`  warn: ${warning}`);
       this.updateStatus();
@@ -118,7 +134,7 @@ class Dashboard implements vscode.WebviewViewProvider {
     return config.get<number>('activeCheckSeconds', 20);
   }
 
-  /** Interval between progress checks: `progressCheckSeconds` (default 300 s), 0 disables it. */
+  /** Interval between progress checks: `progressCheckSeconds` (default 30 s), 0 disables it. */
   checkIntervalMs(): number {
     const config = vscode.workspace.getConfiguration('agentProgress');
     const explicit = (key: string): number | undefined => {
@@ -133,7 +149,7 @@ class Dashboard implements vscode.WebviewViewProvider {
     const minutes = explicit('refreshIntervalMinutes');
     if (typeof minutes === 'number') return minutes > 0 ? minutes * 60000 : 0;
 
-    return 300000;
+    return 30000;
   }
 
   schedule(): void {
@@ -163,9 +179,14 @@ class Dashboard implements vscode.WebviewViewProvider {
       this.output.appendLine('[watch] 文件监听已关闭（watchSessionFiles=false）');
       return;
     }
+    const boardLocation = resolveTaskBoardLocation(
+      config.get<string>('taskBoardPath', ''),
+      config.get<string[]>('projectRoots', []),
+    );
     const roots = [
       config.get<string>('sessionStateRoot', '') || defaultSessionStateRoot(),
       config.get<string>('memoryRoot', '') || defaultMemoryRoot(),
+      boardLocation ? path.dirname(boardLocation.boardPath) : '',
     ];
     for (const root of roots) {
       if (!root) continue;
@@ -353,68 +374,117 @@ class Dashboard implements vscode.WebviewViewProvider {
     }
 
     const available = new Set(await vscode.commands.getCommands(true));
-    const here = (vscode.workspace.workspaceFolders ?? []).some((folder) => sameFolder(folder.uri.fsPath, root));
-
-    const attempts = sessionUriCandidates(sessionId).map((candidate) => ({
-      label: candidate.label,
-      uri: vscode.Uri.from(candidate.parts),
-    }));
-    this.output.appendLine(`[open-session] ${sessionId}${title ? ` (${title})` : ''} here=${here}`);
-
-    if (here) {
-      for (const attempt of attempts) {
-        if (await this.tryOpenInEditor(attempt.label, attempt.uri, available)) return;
-      }
-    }
-
-    if (available.has(OPEN_SESSION_AGENTS_WINDOW)) {
-      for (const attempt of attempts) {
-        try {
-          this.output.appendLine(`[open-session] ${OPEN_SESSION_AGENTS_WINDOW} <- ${attempt.label}`);
-          await vscode.commands.executeCommand(OPEN_SESSION_AGENTS_WINDOW, { sessionResource: attempt.uri });
-          return;
-        } catch (error) {
-          this.output.appendLine(`[open-session] agents window failed (${attempt.label}): ${(error as Error).message}`);
-        }
-      }
-    }
-
-    if (!here) {
-      for (const attempt of attempts) {
-        if (await this.tryOpenInEditor(attempt.label, attempt.uri, available)) return;
-      }
-    }
-
-    this.output.appendLine(`[open-session] no strategy opened ${sessionId}; falling back to folder ${root}`);
-    const link = sessionLink(sessionId);
-    const choice = await vscode.window.showWarningMessage(
-      `无法直接打开该会话，已复制会话链接并打开项目文件夹。会话 ID：${sessionId}`,
-      '复制会话链接',
-      '仅复制会话 ID',
+    const index = this.agentHostIndex();
+    // The session-state folder is an SDK session; the chat VS Code can open is the one that owns it.
+    const ownerId = index.owners.get(sessionId);
+    const hasOwner = Boolean(ownerId && ownerId !== sessionId);
+    // A text-scanned catalog cannot tell registered sessions from dropped ones, so trust it either way.
+    const ownerOpenable = hasOwner && (index.source !== 'sqlite' || index.registered.has(ownerId as string));
+    this.output.appendLine(
+      `[open-session] ${sessionId}${title ? ` (${title})` : ''} root=${root || '-'} owner=${ownerId ?? '-'} catalog=${index.source}${
+        index.note ? ` (${index.note})` : ''
+      }`,
     );
-    if (choice === '复制会话链接') await vscode.env.clipboard.writeText(link);
-    else if (choice === '仅复制会话 ID') await vscode.env.clipboard.writeText(sessionId);
-    else await vscode.env.clipboard.writeText(link);
-    if (root) await this.openFolder(root);
+
+    // The owning chat is the only openable resource: the session folder itself is its SDK backing store.
+    const ids: Array<{ id: string; origin: 'owner' | 'session' }> = hasOwner
+      ? [{ id: ownerId as string, origin: 'owner' }]
+      : [{ id: sessionId, origin: 'session' }];
+    const attempts = ids.flatMap(({ id, origin }) =>
+      sessionUriCandidates(id).map((candidate) => ({ label: `${candidate.label}:${origin}`, uri: vscode.Uri.from(candidate.parts) })),
+    );
+    // When the Agents window can take over, probe the editor briefly instead of waiting 2 s per shape.
+    const tries = hasOwner && ownerOpenable && available.has(OPEN_SESSION_AGENTS_WINDOW) ? 4 : 8;
+    for (const attempt of attempts) {
+      if (await this.tryOpenInEditor(attempt.label, attempt.uri, available, tries)) return;
+    }
+
+    // An Agent Host session is not a chat editor resource: the Agents window is where it lives.
+    if (ownerOpenable && available.has(OPEN_SESSION_AGENTS_WINDOW) && (await this.openInAgentsWindow(ownerId as string))) {
+      return;
+    }
+
+    this.output.appendLine(`[open-session] no tab opened for ${sessionId}; falling back to the session link`);
+    const reason = !hasOwner
+      ? index.source === 'sqlite'
+        ? '该会话没有对应的聊天记录（Agent Host 已不再登记）'
+        : 'VS Code 没有登记该会话（可能是旧版 Agent Host 会话）'
+      : ownerOpenable
+        ? 'Agents 窗口未能接收该会话'
+        : '该会话所属聊天未被 Agent Host 登记';
+    await this.reportSessionFallback(sessionId, root, hasOwner ? (ownerId as string) : undefined, reason, available);
   }
 
-  /** Try an editor-group open and confirm a chat session tab actually appeared. */
-  private async tryOpenInEditor(label: string, uri: vscode.Uri, available: Set<string>): Promise<boolean> {
+  /** Ask the Agents window to reveal a session; it is a separate window, so the call cannot be verified. */
+  private async openInAgentsWindow(sessionId: string): Promise<boolean> {
+    const resource = vscode.Uri.from({ scheme: CLI_SESSION_SCHEME, path: `/${sessionId}` });
+    try {
+      this.output.appendLine(`[open-session] ${OPEN_SESSION_AGENTS_WINDOW} <- ${resource.toString()}`);
+      await vscode.commands.executeCommand(OPEN_SESSION_AGENTS_WINDOW, { sessionResource: resource });
+      return true;
+    } catch (error) {
+      this.output.appendLine(`[open-session] Agents 窗口打开失败：${(error as Error).message}`);
+      return false;
+    }
+  }
+
+  /** Last resort: hand the user the session link and the two things they can still do by hand. */
+  private async reportSessionFallback(
+    sessionId: string,
+    root: string,
+    ownerId: string | undefined,
+    reason: string,
+    available: Set<string>,
+  ): Promise<void> {
+    const link = sessionLink(sessionId);
+    await vscode.env.clipboard.writeText(link);
+    const canOpenAgentsWindow = available.has(OPEN_SESSION_AGENTS_WINDOW);
+    const actions = [...(canOpenAgentsWindow ? ['在 Agents 窗口打开'] : []), '打开项目文件夹', '仅复制会话 ID'];
+    const choice = await vscode.window.showWarningMessage(
+      `无法直接打开该会话：${reason}。会话链接已复制。会话 ID：${sessionId}`,
+      ...actions,
+    );
+    if (choice === '在 Agents 窗口打开') await this.openInAgentsWindow(ownerId ?? sessionId);
+    else if (choice === '打开项目文件夹') await this.openFolder(root);
+    else if (choice === '仅复制会话 ID') await vscode.env.clipboard.writeText(sessionId);
+  }
+
+  /** Agent Host catalog, re-read only when the database file changed. */
+  private agentHostIndex(): AgentHostIndex {
+    if (!this.agentHostDb) return EMPTY_INDEX;
+    let mtimeMs = 0;
+    try {
+      mtimeMs = fs.statSync(this.agentHostDb).mtimeMs;
+    } catch {
+      // missing file: readAgentHostIndex reports it
+    }
+    if (this.indexCache && this.indexCache.mtimeMs === mtimeMs) return this.indexCache.index;
+    const index = readAgentHostIndex(this.agentHostDb);
+    this.indexCache = { path: this.agentHostDb, mtimeMs, index };
+    return index;
+  }
+
+  /**
+   * Try an editor-group open and confirm the session tab is open. Reopening an already open session
+   * adds no tab, so a matching active tab also counts as success.
+   */
+  private async tryOpenInEditor(label: string, uri: vscode.Uri, available: Set<string>, tries = 8): Promise<boolean> {
     if (!available.has(OPEN_SESSION_EDITOR)) return false;
+    const expected = uri.toString();
     const before = this.sessionTabKeys();
     try {
-      this.output.appendLine(`[open-session] ${OPEN_SESSION_EDITOR} <- ${label} (${uri.toString()})`);
+      this.output.appendLine(`[open-session] ${OPEN_SESSION_EDITOR} <- ${label} (${expected})`);
       await vscode.commands.executeCommand(OPEN_SESSION_EDITOR, { resource: uri });
     } catch (error) {
       this.output.appendLine(`[open-session] editor open threw (${label}): ${(error as Error).message}`);
       return false;
     }
 
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < tries; i += 1) {
       const after = this.sessionTabKeys();
-      const added = [...after].filter((key) => !before.has(key));
-      if (added.length > 0) {
-        this.output.appendLine(`[open-session] opened ${label} -> tab ${added[0]}`);
+      const revealed = this.activeTabKey() === expected || (!before.has(expected) && after.has(expected));
+      if (revealed) {
+        this.output.appendLine(`[open-session] opened ${label} -> ${expected}`);
         return true;
       }
       await new Promise((resolve) => setTimeout(resolve, 250));
@@ -428,13 +498,18 @@ class Dashboard implements vscode.WebviewViewProvider {
     const keys = new Set<string>();
     for (const group of vscode.window.tabGroups?.all ?? []) {
       for (const tab of group.tabs) {
-        const input = tab.input as { uri?: vscode.Uri } | undefined;
-        const uri = input?.uri;
-        if (!uri) continue;
-        if (/^(agent-host-|vscode-chat-session:|chat)/.test(uri.scheme)) keys.add(uri.toString());
+        const uri = (tab.input as { uri?: vscode.Uri } | undefined)?.uri;
+        if (uri && isSessionScheme(uri.scheme)) keys.add(uri.toString());
       }
     }
     return keys;
+  }
+
+  /** Resource of the focused tab, so revealing an already open session still counts as opened. */
+  private activeTabKey(): string | undefined {
+    const tab = vscode.window.tabGroups?.activeTabGroup?.activeTab;
+    const uri = (tab?.input as { uri?: vscode.Uri } | undefined)?.uri;
+    return uri?.toString();
   }
 
   private html(webview: vscode.Webview): string {
@@ -487,7 +562,7 @@ export function activate(context: vscode.ExtensionContext): void {
   dashboardStatusBar.tooltip = '打开项目进度看板';
   dashboardStatusBar.command = 'agentProgress.openPanel';
   dashboardStatusBar.show();
-  const dashboard = new Dashboard(output, dashboardStatusBar);
+  const dashboard = new Dashboard(output, dashboardStatusBar, agentHostDbPath(context));
 
   context.subscriptions.push(
     output,

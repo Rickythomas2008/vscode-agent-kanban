@@ -18,7 +18,7 @@ function project(name, overrides = {}) {
   };
 }
 
-function render(projects) {
+function render(projects, liveTodos = []) {
   return renderHtml(
     {
       generatedAt: new Date().toISOString(),
@@ -27,6 +27,7 @@ function render(projects) {
       projectRoots: [],
       projects,
       recentRuns: [],
+      liveTodos,
       warnings: [],
     },
     { nonce: 'test', cspSource: 'vscode-resource:' },
@@ -135,6 +136,67 @@ test('a running project names the session that is executing', () => {
   assert.ok(html.includes('1 运行中'));
 });
 
+test('the ledger column is split in half for running-session todos', () => {
+  const html = render([project('live', { runningSessions: 1 })], [
+    {
+      projectKey: 'd:\\projects\\live',
+      projectName: 'live',
+      projectRoot: 'D:\\projects\\live',
+      sessionId: 'aaaaaaaa-1111-2222-3333-444444444444',
+      sessionTitle: '重构导出流程',
+      todoId: 'write-docs',
+      title: '更新 README',
+      status: 'in_progress',
+    },
+    {
+      projectKey: 'd:\\projects\\live',
+      projectName: 'live',
+      projectRoot: 'D:\\projects\\live',
+      sessionId: 'aaaaaaaa-1111-2222-3333-444444444444',
+      sessionTitle: '重构导出流程',
+      todoId: 'tests',
+      title: '补回归测试',
+      status: 'pending',
+    },
+  ]);
+
+  const split = html.match(/<div class="runs-split">[\s\S]*?<\/section>/);
+  assert.ok(split, 'ledger column must hold the todo and closeout panes');
+  assert.ok(html.includes('进行中会话待办'), 'running todo panel must have a title');
+  assert.ok(html.includes('最近收工台账'), 'closeout ledger must stay visible');
+  assert.ok(html.includes('更新 README'));
+  assert.ok(html.includes('补回归测试'));
+  assert.ok(html.includes('>进行中</span>'), 'todo status is shown as a pill');
+  assert.ok(
+    html.includes('data-action="open-session"') && html.includes('data-id="aaaaaaaa-1111-2222-3333-444444444444"'),
+    'a todo opens its session',
+  );
+  assert.strictEqual((html.match(/class="pane-body"/g) || []).length, 2, 'both panes scroll independently');
+  const script = html.match(/<script nonce="test">([\s\S]*?)<\/script>/);
+  assert.doesNotThrow(() => new Function(script[1]), 'dashboard script must stay valid JavaScript');
+  assert.ok(script[1].includes('.pane-body'), 'pane scroll offsets survive an in-place refresh');
+});
+
+test('the two ledger panes sit side by side inside a bounded height chain', () => {
+  const html = render([project('solo')]);
+  assert.ok(html.includes('#content { flex: 1 1 0;'), 'a content-sized flex basis collapses the column');
+  const base = html.match(/\.runs-split \{[^}]*\}/)[0];
+  assert.match(base, /grid-template-columns: repeat\(2, minmax\(0, 1fr\)\)/, 'panes must be two equal columns');
+  assert.ok(!/grid-template-rows: [^;]*\) minmax/.test(base), 'the two panes share one row');
+  assert.match(
+    html,
+    /@media \(max-width: 720px\) \{[\s\S]*?\.runs-split \{[^}]*grid-template-rows/,
+    'a narrow panel falls back to stacked rows',
+  );
+  assert.ok(/\.pane-body \{[^}]*overflow-y: auto/.test(html), 'each pane scrolls on its own');
+});
+
+test('the running todo panel shows an empty state when no session is working', () => {
+  const html = render([project('idle')]);
+  assert.ok(html.includes('暂无进行中会话的待办'));
+  assert.ok(html.includes('进行中会话待办<span class="column-count">0</span>'));
+});
+
 test('renderContent splits the header summary from the board body for in-place refresh', () => {
   const content = renderContent({
     generatedAt: new Date().toISOString(),
@@ -143,6 +205,7 @@ test('renderContent splits the header summary from the board body for in-place r
     projectRoots: [],
     projects: [project('solo')],
     recentRuns: [],
+    liveTodos: [],
     warnings: [],
   });
   assert.ok(content.summary.includes('个项目'), 'summary carries the header line');

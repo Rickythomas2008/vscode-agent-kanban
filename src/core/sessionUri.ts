@@ -1,58 +1,51 @@
 /**
- * Copilot sessions are addressed by scheme + session id. VS Code (1.144) resolves two shapes:
+ * A Copilot agent session is addressed by a session *resource* URI whose path is the session-state
+ * folder name (`~/.copilot/session-state/<id>`). VS Code 1.144 registers the same session under two
+ * schemes, depending on which host owns it, and both resources carry **no authority**:
  *
- *  - `agent-host-copilotcli://<authority>/<sessionId>` — agent-host sessions whose state lives in
- *    `~/.copilot/session-state/<sessionId>` (the Agent window / CLI host used by this workspace).
- *  - `vscode-chat-session://local/<base64url(sessionId)>` — local editor chat sessions.
+ *  - `copilotcli:/<id>` — Copilot CLI chat provider (editor window). Verified on 1.144.1: passing it
+ *    to `workbench.action.chat.openSessionInEditorGroup` opens (or reveals) the session tab.
+ *  - `agent-host-copilotcli:/<id>` — agent-host sessions, which the Agents window lists.
  *
- * Both are tried because which one applies depends on where the session was created.
+ * A `//local/` authority (`copilotcli://local/<id>`) makes the lookup miss and the command no-ops
+ * without an error, which is why the dashboard links looked dead. `agent-host-session://local/<id>`
+ * is a *link* shape (VS Code "Copy Link"), not a resource, and does not resolve through that command.
  */
+export const CLI_SESSION_SCHEME = 'copilotcli';
+export const AGENT_HOST_CLI_SESSION_SCHEME = 'agent-host-copilotcli';
 export const CHAT_SESSION_SCHEME = 'vscode-chat-session';
-export const CHAT_SESSION_AUTHORITY = 'local';
-export const AGENT_HOST_SESSION_SCHEME = 'agent-host-copilotcli';
-/** Shareable/openable session link scheme (VS Code "Copy Link" output). */
+/** Shareable session link scheme (VS Code "Copy Link" output). */
 export const SESSION_LINK_SCHEME = 'agent-host-session';
+export const SESSION_LINK_AUTHORITY = 'local';
 
-export type SessionUriParts = { scheme: string; authority: string; path: string };
+/** Opens a session as an editor tab (agent editor window). */
+export const OPEN_SESSION_EDITOR = 'workbench.action.chat.openSessionInEditorGroup';
+/** Opens a session in the Agents window; the only route that shows `client_name: vscode-agent-host` sessions. */
+export const OPEN_SESSION_AGENTS_WINDOW = 'workbench.action.chat.openSessionInAgentsWindow';
+
+export type SessionUriParts = { scheme: string; path: string };
 export type SessionUriCandidate = { label: string; parts: SessionUriParts };
 
-export function encodeSessionId(sessionId: string): string {
-  return Buffer.from(sessionId, 'utf8').toString('base64url');
-}
-
-export function decodeSessionId(encoded: string): string {
-  return Buffer.from(encoded, 'base64url').toString('utf8');
-}
-
-export function sessionChatUriParts(sessionId: string): SessionUriParts {
-  return {
-    scheme: CHAT_SESSION_SCHEME,
-    authority: CHAT_SESSION_AUTHORITY,
-    path: `/${encodeSessionId(sessionId)}`,
-  };
-}
-
-export function sessionChatUriString(sessionId: string): string {
-  const parts = sessionChatUriParts(sessionId);
-  return `${parts.scheme}://${parts.authority}${parts.path}`;
-}
-
-export function agentHostSessionUriParts(sessionId: string): SessionUriParts {
-  return { scheme: AGENT_HOST_SESSION_SCHEME, authority: CHAT_SESSION_AUTHORITY, path: `/${sessionId}` };
-}
-
-export function agentHostSessionUriString(sessionId: string): string {
-  const parts = agentHostSessionUriParts(sessionId);
-  return `${parts.scheme}://${parts.authority}${parts.path}`;
-}
-
-/** Ordered candidates; the agent-host-session link shape is the one VS Code opens for session-state ids. */
+/** Session resource shapes to try, most likely first. */
 export function sessionUriCandidates(sessionId: string): SessionUriCandidate[] {
   return [
-    { label: 'agent-host-session', parts: { scheme: SESSION_LINK_SCHEME, authority: CHAT_SESSION_AUTHORITY, path: `/${sessionId}` } },
-    { label: 'agent-host-copilotcli', parts: agentHostSessionUriParts(sessionId) },
-    { label: 'chat-session-base64', parts: sessionChatUriParts(sessionId) },
+    { label: CLI_SESSION_SCHEME, parts: { scheme: CLI_SESSION_SCHEME, path: `/${sessionId}` } },
+    {
+      label: AGENT_HOST_CLI_SESSION_SCHEME,
+      parts: { scheme: AGENT_HOST_CLI_SESSION_SCHEME, path: `/${sessionId}` },
+    },
   ];
+}
+
+/** A session tab is any editor tab whose resource uses one of the chat session schemes. */
+export function isSessionScheme(scheme: string): boolean {
+  if (scheme === SESSION_LINK_SCHEME) return false;
+  return scheme === CLI_SESSION_SCHEME || scheme === CHAT_SESSION_SCHEME || scheme.startsWith('agent-host-');
+}
+
+/** Clipboard/share link for a session; VS Code opens it from chat, but it is not a resource URI. */
+export function sessionLink(sessionId: string): string {
+  return `${SESSION_LINK_SCHEME}://${SESSION_LINK_AUTHORITY}/${sessionId}`;
 }
 
 /** Session ids are UUID-like folder names; reject anything that is not. */
