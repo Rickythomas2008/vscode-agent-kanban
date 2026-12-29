@@ -27,6 +27,7 @@ const snapshot = collectSnapshot({
   runLimit: Number(argValue('run-limit') ?? 200),
   activeWindowHours: Number(argValue('active-hours') ?? 24),
   runningWindowMinutes: Number(argValue('running-minutes') ?? 30),
+  taskBoardPath: argValue('board') || argValue('task-board') || '',
 });
 
 const htmlTarget = argValue('html');

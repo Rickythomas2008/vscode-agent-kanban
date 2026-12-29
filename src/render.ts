@@ -1,8 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { TaskBoard, TaskFeedbackEntry } from './core/taskBoard';
+import { TaskBoard, TaskFeedbackEntry } from './core/taskBoardStore';
 import { TASK_BOARD_CSS, renderTaskBoardView } from './taskBoardView';
-import { LiveTodo, ProjectInfo, SessionRef, Snapshot, TeamAgentRow, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from './types';
+import { LiveTodo, ProjectInfo, SessionRef, Snapshot, TaskBoardCard, TaskBoardSnapshot, TeamAgentRow, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from './types';
 
 export type RenderOptions = {
   nonce: string;
@@ -363,8 +363,147 @@ function renderTeamAgent(agent: TeamAgentRow): string {
       <span class="chip blocked">受阻 ${agent.blocked}</span>
       <span class="chip failed">失败 ${agent.failed}</span>
       <span class="muted">收工 ${agent.totalRuns}</span>
+      ${agent.boardCards ? `<span class="chip board">看板 ${agent.boardCards} · 未完成 ${agent.boardOpen}${agent.boardOverdue ? ` · 逾期 ${agent.boardOverdue}` : ''}</span>` : ''}
     </div>
   </div>`;
+}
+
+const DUE_LABELS: Record<TaskBoardCard['dueState'], string> = {
+  overdue: '逾期',
+  today: '今日到期',
+  soon: '即将到期',
+  later: '',
+  none: '',
+};
+
+function renderTaskBoardCard(card: TaskBoardCard): string {
+  const priority = card.priority || 'P2';
+  const due = card.due
+    ? `<span class="tb-due ${card.dueState}">${DUE_LABELS[card.dueState] ? `${DUE_LABELS[card.dueState]} · ` : ''}${escapeHtml(card.due)}</span>`
+    : '';
+  const counts = [
+    card.commentCount ? `<span class="tb-count" title="评论">评 ${card.commentCount}</span>` : '',
+    card.activityCount ? `<span class="tb-count" title="活动记录">动 ${card.activityCount}</span>` : '',
+  ].join('');
+  return `<article class="tb-card prio-${escapeHtml(priority)}" data-card="${escapeHtml(card.id)}">
+    <div class="tb-card-head">
+      <span class="tb-prio ${escapeHtml(priority)}">${escapeHtml(priority)}</span>
+      <span class="tb-card-title">${escapeHtml(card.title)}</span>
+      ${card.gh ? `<span class="muted">#${escapeHtml(card.gh)}</span>` : ''}
+    </div>
+    <div class="tb-card-meta">
+      ${card.assignee ? `<span class="tb-assignee">${escapeHtml(card.assignee)}</span>` : '<span class="muted">未指派</span>'}
+      ${card.labels.map((label) => `<span class="tb-label">${escapeHtml(label)}</span>`).join('')}
+      ${due}
+      ${counts}
+    </div>
+    ${card.description ? `<div class="tb-card-desc muted">${escapeHtml(card.description)}</div>` : ''}
+    ${card.lastMove ? `<div class="tb-card-move muted">最近：${escapeHtml(card.lastMove)}</div>` : ''}
+  </article>`;
+}
+
+function renderTaskBoard(board: TaskBoardSnapshot | undefined): string {
+  if (!board) return '';
+  const heading = '任务看板（Team Task Dashboard）';
+  if (!board.available) {
+    const warnings = (board.warnings ?? []).map((w) => `<li>${escapeHtml(w)}</li>`).join('');
+    return `<section class="team-zone" data-zone="board">
+      <h2 class="team-zone-title">4 · ${heading} <span class="team-zone-note">team-task-dashboard · data/board.json</span></h2>
+      <div class="empty">未发现 Team Task Dashboard 数据。在设置 <code>agentProgress.taskBoardPath</code> 指向 team-task-dashboard 仓库或它的 data 目录后即可显示看板列、卡片、到期提醒与手动调整回传。</div>
+      ${warnings ? `<ul class="team-warnings">${warnings}</ul>` : ''}
+    </section>`;
+  }
+
+  const counts = board.counts;
+  const kpis = [
+    renderTeamKpi(String(counts.cards), '看板卡片', `未完成 ${counts.open} · 已完成 ${counts.done}`),
+    renderTeamKpi(String(counts.overdue), '逾期卡片', counts.overdue ? '需要优先处理' : '无逾期'),
+    renderTeamKpi(String(counts.dueToday), '今日到期', counts.dueToday ? '今日需完成' : '无今日到期'),
+    renderTeamKpi(String(counts.unassigned), '未指派', `花名册 ${board.roster.length} 人`),
+    renderTeamKpi(String(counts.comments), '评论', `活动流 ${board.feed.length} 条 · 最近更新 ${board.updatedAt ? board.updatedAt.slice(0, 10) : '—'}`),
+    renderTeamKpi(String(board.feedbackTotal), '手动调整回传', 'team-feedback.jsonl（拖拽/换列）'),
+    renderTeamKpi(
+      Object.entries(board.priorities).map(([p, n]) => `${p} ${n}`).join(' · ') || '—',
+      '优先级分布',
+      board.labels.slice(0, 5).map((l) => `${l.label} ${l.count}`).join(' · ') || '无标签',
+    ),
+  ].join('');
+
+  const columns = board.columns
+    .map((column) => {
+      const cards = column.cards.length
+        ? column.cards.map(renderTaskBoardCard).join('')
+        : '<div class="lane-empty">—</div>';
+      return `<div class="tb-column${column.done ? ' done' : ''}" data-column="${escapeHtml(column.id)}">
+        <h4 class="tb-column-title">${escapeHtml(column.name)}<span class="column-count">${column.cards.length}</span></h4>
+        <div class="tb-column-body">${cards}</div>
+      </div>`;
+    })
+    .join('');
+
+  const bucketList = (title: string, cards: TaskBoardCard[], cls: string): string =>
+    cards.length
+      ? `<div class="tb-bucket ${cls}"><h4 class="tb-bucket-title">${escapeHtml(title)}<span class="column-count">${cards.length}</span></h4><ul>${cards
+          .map((card) => `<li><span class="tb-prio ${escapeHtml(card.priority)}">${escapeHtml(card.priority)}</span> ${escapeHtml(card.title)} <span class="muted">${escapeHtml(card.assignee || '未指派')} · ${escapeHtml(card.due)}</span></li>`)
+          .join('')}</ul></div>`
+      : '';
+  const alerts = [
+    bucketList('已逾期', board.dueBuckets.overdue, 'overdue'),
+    bucketList('今日到期', board.dueBuckets.today, 'today'),
+    bucketList('未来 7 天', board.dueBuckets.soon, 'soon'),
+  ].join('');
+  const alertHtml = alerts ? `<div class="tb-buckets">${alerts}</div>` : '';
+
+  const assigneeRows = board.assignees
+    .slice(0, 15)
+    .map((row) => `<div class="tb-assignee-row">
+      <span class="tb-assignee-name">${escapeHtml(row.assignee)}</span>
+      ${row.agent ? `<span class="badge domain">${escapeHtml(row.agent)}</span>` : '<span class="muted">未匹配成员</span>'}
+      <span class="muted">总 ${row.total} · 未完成 ${row.open} · 完成 ${row.done}${row.overdue ? ` · <span class="tb-due overdue">逾期 ${row.overdue}</span>` : ''}</span>
+    </div>`)
+    .join('') || '<div class="empty">暂无负责人统计。</div>';
+
+  const feedRows = board.feed
+    .slice(0, 12)
+    .map((item) => `<div class="tb-feed-row">
+      <span class="run-time muted">${escapeHtml((item.at || '').slice(0, 10))}</span>
+      <span class="badge ${item.type === 'move' ? 'domain' : 'muted'}">${escapeHtml(item.type === 'comment' ? '评论' : item.type === 'move' ? '移动' : item.type)}</span>
+      <span class="tb-feed-card">${escapeHtml(item.cardTitle)}</span>
+      <span class="tb-feed-text">${escapeHtml(item.text)}</span>
+      <span class="muted">${escapeHtml(item.author)}</span>
+    </div>`)
+    .join('') || '<div class="empty">暂无评论与移动记录。</div>';
+
+  const feedbackRows = board.feedback
+    .slice()
+    .reverse()
+    .slice(0, 10)
+    .map((entry) => `<div class="tb-feed-row">
+      <span class="run-time muted">${escapeHtml((entry.at || '').slice(0, 16).replace('T', ' '))}</span>
+      <span class="tb-feed-card">${escapeHtml(entry.title)}</span>
+      <span class="tb-feed-text muted">${escapeHtml(entry.from)} → ${escapeHtml(entry.to)}</span>
+      <span class="muted">${escapeHtml(entry.author)}</span>
+    </div>`)
+    .join('') || '<div class="empty">暂无手动调整回传。</div>';
+
+  return `<section class="team-zone" data-zone="board">
+    <h2 class="team-zone-title">4 · ${heading} <span class="team-zone-note">${escapeHtml(board.title)} · ${escapeHtml(board.path)}</span></h2>
+    <div class="team-kpis">${kpis}</div>
+    ${alertHtml}
+    <div class="tb-columns">${columns}</div>
+    <div class="team-bottom">
+      <div class="team-pane">
+        <h3 class="team-subtitle">负责人负载<span class="column-count">${board.assignees.length}</span></h3>
+        <div class="tb-assignees">${assigneeRows}</div>
+      </div>
+      <div class="team-pane">
+        <h3 class="team-subtitle">活动流<span class="column-count">${board.feed.length}</span></h3>
+        <div class="tb-feed">${feedRows}</div>
+        <h3 class="team-subtitle">手动调整回传（team-feedback.jsonl）<span class="column-count">${board.feedbackTotal}</span></h3>
+        <div class="tb-feed">${feedbackRows}</div>
+      </div>
+    </div>
+  </section>`;
 }
 
 function renderTeam(team: TeamSnapshot | undefined): string {
@@ -437,6 +576,15 @@ function renderTeam(team: TeamSnapshot | undefined): string {
       '干预率',
       metric,
     ),
+    ...(team.taskBoard?.available
+      ? [
+          renderTeamKpi(
+            String(team.taskBoard.counts.open),
+            '看板未完成',
+            `共 ${team.taskBoard.counts.cards} 卡 · 逾期 ${team.taskBoard.counts.overdue} · 今日 ${team.taskBoard.counts.dueToday}`,
+          ),
+        ]
+      : []),
   ].join('');
 
   const slotByNumber = new Map<number, TeamSlot>();
@@ -468,7 +616,7 @@ function renderTeam(team: TeamSnapshot | undefined): string {
         <div class="team-group-desc muted">${escapeHtml(group.description)}</div>
         <div class="team-group-meta">
           ${group.domains.map((domain) => `<span class="badge domain">${escapeHtml(domain)}</span>`).join('')}
-          <span class="muted">open ${counts.open} · 待审阅 ${counts.review} · 受阻 ${counts.blocked} · 失败 ${counts.failed} · 收工 ${counts.runs}</span>
+          <span class="muted">open ${counts.open} · 待审阅 ${counts.review} · 受阻 ${counts.blocked} · 失败 ${counts.failed} · 收工 ${counts.runs}${counts.boardOpen || counts.boardOverdue ? ` · 看板未完成 ${counts.boardOpen}${counts.boardOverdue ? `（逾期 ${counts.boardOverdue}）` : ''}` : ''}</span>
         </div>
         <div class="team-group-agents">${group.agents.map(renderTeamAgent).join('') || '<div class="empty">无成员</div>'}</div>
       </article>`;
@@ -511,8 +659,8 @@ function renderTeam(team: TeamSnapshot | undefined): string {
 
   return `<section id="team-view" class="team-view" hidden>
     <div class="team-head">
-      <div class="title">团队视图 · 工单 / 团队分组 / 调度控制 / 记忆资产</div>
-      <div class="meta">${team.available ? `工单 ${team.tickets.length} 张` : '工单库不可用'} · 运行中会话 ${runningSessions.length} 个 · ${team.groups.length} 组 ${memberCount} 人 · 槽位可用 ${team.slots.free.length}/${team.slots.regular}（+${team.slots.reserved} 保留） · 待决 ${team.pending.length} · 干预率 ${metric}</div>
+      <div class="title">团队视图 · 工单 / 团队分组 / 任务看板 / 调度控制 / 记忆资产</div>
+      <div class="meta">${team.available ? `工单 ${team.tickets.length} 张` : '工单库不可用'} · 运行中会话 ${runningSessions.length} 个 · ${team.groups.length} 组 ${memberCount} 人${team.taskBoard?.available ? ` · 看板 ${team.taskBoard.counts.open}/${team.taskBoard.counts.cards} 卡未完成（逾期 ${team.taskBoard.counts.overdue}）` : ''} · 槽位可用 ${team.slots.free.length}/${team.slots.regular}（+${team.slots.reserved} 保留） · 待决 ${team.pending.length} · 干预率 ${metric}</div>
       ${warningHtml}
     </div>
     <section class="team-zone" data-zone="overview">
@@ -527,8 +675,9 @@ function renderTeam(team: TeamSnapshot | undefined): string {
       <h2 class="team-zone-title">3 · 团队分组 <span class="team-zone-note">${team.groups.length} 组 · ${memberCount} 人 · 按 domain / 主职</span></h2>
       <div class="team-groups">${groupCards}</div>
     </section>
+    ${renderTaskBoard(team.taskBoard)}
     <section class="team-zone" data-zone="control">
-      <h2 class="team-zone-title">4 · 调度控制 <span class="team-zone-note">槽位占用与人工待决</span></h2>
+      <h2 class="team-zone-title">5 · 调度控制 <span class="team-zone-note">槽位占用与人工待决</span></h2>
       <div class="team-bottom">
         <div class="team-pane">
           <h3 class="team-subtitle">槽位占用（${team.slots.regular} 常规 + ${team.slots.reserved} 保留）</h3>
@@ -541,11 +690,11 @@ function renderTeam(team: TeamSnapshot | undefined): string {
       </div>
     </section>
     <section class="team-zone" data-zone="assets">
-      <h2 class="team-zone-title">5 · 记忆资产与关系 <span class="team-zone-note">L0–L3 · 技能 · 图谱 · 登记</span></h2>
+      <h2 class="team-zone-title">6 · 记忆资产与关系 <span class="team-zone-note">L0–L3 · 技能 · 图谱 · 登记</span></h2>
       <div class="team-kpis">${assetTiles}</div>
     </section>
     <section class="team-zone" data-zone="runs">
-      <h2 class="team-zone-title">6 · 最近收工 <span class="team-zone-note">最近 ${recentRuns.length} 条（共 ${assets.runs} 条）</span></h2>
+      <h2 class="team-zone-title">7 · 最近收工 <span class="team-zone-note">最近 ${recentRuns.length} 条（共 ${assets.runs} 条）</span></h2>
       <div class="team-recent">${recentHtml}</div>
     </section>
   </section>`;
@@ -822,6 +971,46 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
   .team-list { margin: 0; padding-left: 18px; font-size: .85em; }
   .team-list li + li { margin-top: 3px; }
   .team-recent { display: flex; flex-direction: column; gap: 1px; }
+  .chip.board { color: var(--accent); }
+  .tb-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px; margin: 8px 0; }
+  .tb-column { min-width: 0; padding: 5px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.28)); border-radius: 5px; background: var(--vscode-editor-background, transparent); }
+  .tb-column.done { border-color: var(--ok); }
+  .tb-column-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: .8em; font-weight: 600; color: var(--vscode-descriptionForeground); }
+  .tb-column-body { display: flex; flex-direction: column; gap: 4px; }
+  .tb-card { padding: 4px 5px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25)); border-left-width: 3px; border-radius: 4px; font-size: .82em; }
+  .tb-card.prio-P0 { border-left-color: var(--bad); }
+  .tb-card.prio-P1 { border-left-color: var(--warn); }
+  .tb-card.prio-P2 { border-left-color: var(--accent); }
+  .tb-card.prio-P3 { border-left-color: var(--vscode-descriptionForeground); }
+  .tb-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; }
+  .tb-card-title { font-weight: 600; overflow-wrap: anywhere; }
+  .tb-card-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; margin-top: 2px; font-size: .9em; }
+  .tb-card-desc { margin-top: 2px; font-size: .88em; overflow-wrap: anywhere; }
+  .tb-card-move { margin-top: 2px; font-size: .82em; }
+  .tb-prio { padding: 0 4px; border-radius: 3px; font-size: .78em; font-weight: 600; border: 1px solid currentColor; }
+  .tb-prio.P0 { color: var(--bad); }
+  .tb-prio.P1 { color: var(--warn); }
+  .tb-prio.P2 { color: var(--accent); }
+  .tb-prio.P3 { color: var(--vscode-descriptionForeground); }
+  .tb-assignee { font-weight: 600; }
+  .tb-label { padding: 0 4px; border-radius: 8px; font-size: .82em; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.35)); color: var(--vscode-descriptionForeground); }
+  .tb-due { font-size: .86em; }
+  .tb-due.overdue { color: var(--bad); font-weight: 600; }
+  .tb-due.today { color: var(--warn); font-weight: 600; }
+  .tb-due.soon { color: var(--warn); }
+  .tb-count { color: var(--vscode-descriptionForeground); font-size: .86em; }
+  .tb-buckets { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 6px; margin-bottom: 6px; }
+  .tb-bucket { padding: 5px 7px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25)); border-radius: 5px; font-size: .82em; }
+  .tb-bucket.overdue { border-color: var(--bad); }
+  .tb-bucket.today { border-color: var(--warn); }
+  .tb-bucket-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 3px; font-size: .95em; }
+  .tb-bucket ul { margin: 0; padding-left: 16px; }
+  .tb-bucket li + li { margin-top: 2px; }
+  .tb-assignees, .tb-feed { display: flex; flex-direction: column; gap: 1px; margin-bottom: 8px; }
+  .tb-assignee-row, .tb-feed-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; padding: 2px 0; font-size: .82em; }
+  .tb-assignee-name { font-weight: 600; }
+  .tb-feed-card { font-weight: 600; }
+  .tb-feed-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
   @media (max-width: 720px) {
     .team-band-lanes, .team-band[data-band="active"] .team-band-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .team-band[data-band="ended"] .team-band-lanes { grid-template-columns: minmax(0, 1fr); }

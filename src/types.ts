@@ -134,6 +134,10 @@ export type TeamAgentRow = {
   failed: number;
   review: number;
   totalRuns: number;
+  /** Cards assigned to this member on the Team Task Dashboard. */
+  boardCards: number;
+  boardOpen: number;
+  boardOverdue: number;
   recent: RunRecord[];
 };
 
@@ -150,6 +154,8 @@ export type TeamGroup = {
     blocked: number;
     failed: number;
     runs: number;
+    boardOpen: number;
+    boardOverdue: number;
   };
 };
 
@@ -164,6 +170,91 @@ export type TeamAssets = {
   registryByType: Record<string, number>;
 };
 
+/** One card of the Team Task Dashboard (`team-task-dashboard/data/board.json`). */
+export type TaskBoardCard = {
+  id: string;
+  title: string;
+  description: string;
+  priority: string;
+  assignee: string;
+  labels: string[];
+  due: string;
+  gh?: string;
+  columnId: string;
+  columnName: string;
+  done: boolean;
+  commentCount: number;
+  activityCount: number;
+  updatedAt: string;
+  dueState: 'overdue' | 'today' | 'soon' | 'later' | 'none';
+  lastMove?: string;
+};
+
+export type TaskBoardColumn = {
+  id: string;
+  name: string;
+  done: boolean;
+  cards: TaskBoardCard[];
+};
+
+export type TaskBoardAssignee = {
+  assignee: string;
+  /** Matched team agent slug, when the roster name maps to a member. */
+  agent?: string;
+  total: number;
+  open: number;
+  done: number;
+  overdue: number;
+};
+
+export type TaskBoardFeedback = {
+  at: string;
+  author: string;
+  cardId: string;
+  title: string;
+  from: string;
+  to: string;
+};
+
+export type TaskBoardFeedItem = {
+  id: string;
+  cardId: string;
+  cardTitle: string;
+  columnName: string;
+  type: string;
+  text: string;
+  author: string;
+  at: string;
+};
+
+export type TaskBoardSnapshot = {
+  available: boolean;
+  path: string;
+  title: string;
+  updatedAt: string;
+  roster: string[];
+  columns: TaskBoardColumn[];
+  cards: TaskBoardCard[];
+  counts: {
+    cards: number;
+    open: number;
+    done: number;
+    overdue: number;
+    dueToday: number;
+    unassigned: number;
+    comments: number;
+    feedback: number;
+  };
+  priorities: Record<string, number>;
+  labels: Array<{ label: string; count: number }>;
+  assignees: TaskBoardAssignee[];
+  dueBuckets: { overdue: TaskBoardCard[]; today: TaskBoardCard[]; soon: TaskBoardCard[] };
+  feedback: TaskBoardFeedback[];
+  feedbackTotal: number;
+  feed: TaskBoardFeedItem[];
+  warnings: string[];
+};
+
 export type TeamSnapshot = {
   available: boolean;
   dbPath: string;
@@ -176,6 +267,7 @@ export type TeamSnapshot = {
   /** Sessions running right now (host lock held, or activity inside the running window). */
   runningSessions: TeamSession[];
   groups: TeamGroup[];
+  taskBoard: TaskBoardSnapshot;
   assets: TeamAssets;
   recentRuns: RunRecord[];
   graph?: {
@@ -219,4 +311,6 @@ export type ScanOptions = {
   runLimit?: number;
   activeWindowHours?: number;
   runningWindowMinutes?: number;
+  /** Team Task Dashboard root, `data` folder or `board.json`; empty tries env and project roots. */
+  taskBoardPath?: string;
 };

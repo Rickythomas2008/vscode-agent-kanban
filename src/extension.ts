@@ -13,6 +13,8 @@ import {
   issueCardTitle,
 } from './core/github';
 import { collectSnapshot } from './core/scan';
+import { resolveTaskBoardLocation } from './core/taskBoard';
+import { TaskBoardStore, TaskCard, TaskPatch, dueBuckets } from './core/taskBoardStore';
 import {
   CLI_SESSION_SCHEME,
   isSessionId,
@@ -22,7 +24,6 @@ import {
   sessionLink,
   sessionUriCandidates,
 } from './core/sessionUri';
-import { TaskBoardStore, TaskCard, TaskPatch, dueBuckets } from './core/taskBoard';
 import { renderContent, renderHtml } from './render';
 import { Snapshot } from './types';
 
@@ -137,6 +138,7 @@ class Dashboard implements vscode.WebviewViewProvider {
         runLimit: config.get<number>('runLimit', 200),
         activeWindowHours: config.get<number>('activeWindowHours', 24),
         runningWindowMinutes: config.get<number>('runningWindowMinutes', 30),
+        taskBoardPath: config.get<string>('taskBoardPath', ''),
       });
       this.lastCheckAt = Date.now();
       const running = this.snapshot.projects.reduce((sum, project) => sum + project.runningSessions, 0);
@@ -222,9 +224,14 @@ class Dashboard implements vscode.WebviewViewProvider {
       this.output.appendLine('[watch] 文件监听已关闭（watchSessionFiles=false）');
       return;
     }
+    const boardLocation = resolveTaskBoardLocation(
+      config.get<string>('taskBoardPath', ''),
+      config.get<string[]>('projectRoots', []),
+    );
     const roots = [
       config.get<string>('sessionStateRoot', '') || defaultSessionStateRoot(),
       config.get<string>('memoryRoot', '') || defaultMemoryRoot(),
+      boardLocation ? path.dirname(boardLocation.boardPath) : '',
     ];
     for (const root of roots) {
       if (!root) continue;

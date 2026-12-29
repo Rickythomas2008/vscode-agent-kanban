@@ -255,7 +255,10 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
     projects: sorted,
     recentRuns: runScan.runs.slice(0, 12),
     liveTodos: sorted.flatMap((project) => liveTodosByProject.get(project.key) ?? []),
-    team: collectTeam(memoryRoot, runningSessions),
+    team: collectTeam(memoryRoot, runningSessions, {
+      taskBoardPath: options.taskBoardPath,
+      projectRoots: options.projectRoots,
+    }),
     warnings,
   };
 }

@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { RunRecord, TeamAgentRow, TeamAssets, TeamGroup, TeamPending, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from '../types';
+import { RunRecord, TaskBoardSnapshot, TeamAgentRow, TeamAssets, TeamGroup, TeamPending, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from '../types';
+import { ASSIGNEE_ALIASES, assigneeKey, collectTaskBoard } from './taskBoard';
 
 type SqliteDb = {
   prepare(sql: string): { all(): Array<Record<string, unknown>> };
@@ -254,6 +255,8 @@ function buildGroups(agents: TeamAgentRow[]): TeamGroup[] {
           blocked: rows.reduce((n, row) => n + row.blocked, 0),
           failed: rows.reduce((n, row) => n + row.failed, 0),
           runs: rows.reduce((n, row) => n + row.totalRuns, 0),
+          boardOpen: rows.reduce((n, row) => n + row.boardOpen, 0),
+          boardOverdue: rows.reduce((n, row) => n + row.boardOverdue, 0),
         },
       };
     });
@@ -263,6 +266,7 @@ function buildAgentRows(
   memoryRoot: string,
   tickets: TeamTicket[],
   recentRuns: RunRecord[],
+  taskBoard: TaskBoardSnapshot,
 ): { agents: TeamAgentRow[]; groups: TeamGroup[]; skills: number } {
   const profiles = readAgentProfiles(memoryRoot);
   const kinds = readCatalogKinds(memoryRoot);
@@ -284,6 +288,9 @@ function buildAgentRows(
       failed: 0,
       review: 0,
       totalRuns: 0,
+      boardCards: 0,
+      boardOpen: 0,
+      boardOverdue: 0,
       recent: [],
     };
     rows.set(slug, row);
@@ -306,6 +313,25 @@ function buildAgentRows(
     const row = ensure(run.agent);
     row.totalRuns += 1;
     if (row.recent.length < 3) row.recent.push(run);
+  }
+
+  const byKey = new Map<string, string>();
+  for (const row of rows.values()) {
+    byKey.set(assigneeKey(row.name), row.agent);
+    byKey.set(assigneeKey(row.agent), row.agent);
+  }
+  for (const [alias, slug] of Object.entries(ASSIGNEE_ALIASES)) {
+    if (rows.has(slug)) byKey.set(assigneeKey(alias), slug);
+  }
+  for (const entry of taskBoard.assignees) {
+    const slug = byKey.get(assigneeKey(entry.assignee));
+    if (!slug) continue;
+    entry.agent = slug;
+    const row = rows.get(slug);
+    if (!row) continue;
+    row.boardCards += entry.total;
+    row.boardOpen += entry.open;
+    row.boardOverdue += entry.overdue;
   }
 
   const agents = Array.from(rows.values()).sort((a, b) => b.open - a.open || a.agent.localeCompare(b.agent));
@@ -344,17 +370,25 @@ function readRecentRuns(memoryRoot: string): RunRecord[] {
 }
 
 /** Read-only team state from the ticket DB, memory graph and closeout runs. Never throws. */
-export function collectTeam(memoryRoot: string, runningSessions: TeamSession[] = []): TeamSnapshot {
+export function collectTeam(
+  memoryRoot: string,
+  runningSessions: TeamSession[] = [],
+  options: { taskBoardPath?: string; projectRoots?: string[] } = {},
+): TeamSnapshot {
   const now = new Date().toISOString();
   const warnings: string[] = [];
   const sessions = runningSessions
     .slice()
     .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  const taskBoard = collectTaskBoard({
+    input: options.taskBoardPath,
+    projectRoots: options.projectRoots ?? [],
+  });
   const dbPath = path.join(memoryRoot, 'tickets', 'tickets.db');
   const recentRuns = readRecentRuns(memoryRoot);
   const graph = readGraph(memoryRoot, warnings);
   const registry = readRegistry(memoryRoot);
-  const initial = buildAgentRows(memoryRoot, [], recentRuns);
+  const initial = buildAgentRows(memoryRoot, [], recentRuns, taskBoard);
   const assets: TeamAssets = {
     l0: countFiles(path.join(memoryRoot, 'l0'), '.md'),
     l1: countFiles(path.join(memoryRoot, 'l1', 'atoms'), '.md') || (graph?.atoms ?? 0),
@@ -377,6 +411,7 @@ export function collectTeam(memoryRoot: string, runningSessions: TeamSession[] =
     agents: initial.agents,
     runningSessions: sessions,
     groups: initial.groups,
+    taskBoard,
     assets,
     recentRuns: recentRuns.slice(0, 20),
     graph,
@@ -451,7 +486,7 @@ export function collectTeam(memoryRoot: string, runningSessions: TeamSession[] =
       }
     }
 
-    const built = buildAgentRows(memoryRoot, ticketRows, recentRuns);
+    const built = buildAgentRows(memoryRoot, ticketRows, recentRuns, taskBoard);
 
     const ended = ticketRows.filter((ticket) => ticket.lifecycle === 'ended');
     const interruptions = ended.filter((ticket) => {

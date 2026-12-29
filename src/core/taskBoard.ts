@@ -1,533 +1,373 @@
-import * as crypto from 'crypto';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
+import {
+  TaskBoardAssignee,
+  TaskBoardCard,
+  TaskBoardColumn,
+  TaskBoardFeedItem,
+  TaskBoardFeedback,
+  TaskBoardSnapshot,
+} from '../types';
 
-export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
+const DONE_COLUMN_IDS = new Set(['done', 'complete', 'completed', 'closed']);
+const DONE_COLUMN_NAME = /(^|\s)(done|completed?|closed)(\s|$)|完成|已结束|结束/i;
+const PRIORITY_ORDER = ['P0', 'P1', 'P2', 'P3'];
+const FEED_LIMIT = 40;
+const FEEDBACK_LIMIT = 50;
+const DUE_SOON_DAYS = 7;
 
-export type TaskComment = {
-  id: string;
-  author: string;
-  text: string;
-  at: string;
+type RawCard = {
+  id?: unknown;
+  title?: unknown;
+  description?: unknown;
+  priority?: unknown;
+  assignee?: unknown;
+  labels?: unknown;
+  due?: unknown;
+  gh?: unknown;
+  comments?: unknown;
+  activity?: unknown;
+  updatedAt?: unknown;
 };
 
-export type TaskActivity = {
-  id: string;
-  type: string;
-  text: string;
-  author: string;
-  at: string;
-};
+type RawColumn = { id?: unknown; name?: unknown; cards?: unknown };
+type RawBoard = { title?: unknown; updatedAt?: unknown; roster?: unknown; columns?: unknown };
 
-export type TaskCard = {
-  id: string;
-  title: string;
-  description: string;
-  priority: TaskPriority;
-  assignee: string;
-  labels: string[];
-  due: string;
-  gh?: string;
-  comments: TaskComment[];
-  activity: TaskActivity[];
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type TaskColumn = {
-  id: string;
-  name: string;
-  cards: TaskCard[];
-};
-
-export type TaskBoard = {
-  title: string;
-  updatedAt: string;
-  roster: string[];
-  columns: TaskColumn[];
-};
-
-export type TaskFeedbackEntry = {
-  at: string;
-  author: string;
-  cardId: string;
-  title: string;
-  from: string;
-  to: string;
-};
-
-export type TaskInput = {
-  columnId: string;
-  title: string;
-  description?: string;
-  priority?: string;
-  assignee?: string;
-  labels?: string[];
-  due?: string;
-  gh?: number | string;
-};
-
-export type TaskPatch = {
-  title?: string;
-  description?: string;
-  priority?: string;
-  assignee?: string;
-  due?: string;
-  labels?: string[];
-  columnId?: string;
-  position?: number;
-  gh?: number | string;
-};
-
-export type TaskBoardOptions = {
-  author?: string;
-  now?: () => string;
-  id?: () => string;
-  ghLookup?: (number: number) => void;
-};
-
-export type ImportResult = {
-  backup: string;
-  columns: number;
-  cards: number;
-};
-
-const PRIORITIES: TaskPriority[] = ['P0', 'P1', 'P2', 'P3'];
-const MAX_ACTIVITY = 50;
-const MAX_COMMENT_CHARS = 2000;
-const MAX_FEEDBACK_LIMIT = 200;
-
-/** Team roster shipped with the original Team Task Dashboard. */
-export const ROLE_ROSTER: readonly string[] = [
-  'Architect Assistant',
-  'Product Manager',
-  'Tech Lead',
-  'UX Designer',
-  'Frontend Engineer',
-  'Backend Engineer',
-  'QA Engineer',
-  'DevOps SRE',
-  'Data Analyst',
-  'Security Engineer',
-  'Technical Writer',
-  'Report Editor',
-  'Data Ingestion',
-  'Database DevOps',
-  'Declaration Support',
-  'Evidence Scout',
-  'Figure Quality',
-  'FreeCAD Cooling Designer',
-  'Global Workflow',
-  'Materials Thermo Simulator',
-  'Patent Drafter',
-  'PPT Deck Builder',
-];
-
-export const SEED_COLUMNS: ReadonlyArray<{ id: string; name: string }> = [
-  { id: 'backlog', name: '待办池 Backlog' },
-  { id: 'todo', name: '本周待办 To Do' },
-  { id: 'doing', name: '进行中 In Progress' },
-  { id: 'review', name: '评审 / 验收 Review' },
-  { id: 'done', name: '已完成 Done' },
-];
-
-function normalizePriority(value: unknown): TaskPriority {
-  const text = String(value || '');
-  return (PRIORITIES as string[]).includes(text) ? (text as TaskPriority) : 'P2';
+function text(value: unknown): string {
+  return value === null || value === undefined ? '' : String(value).trim();
 }
 
-export function createSeedBoard(now: string): TaskBoard {
-  return {
-    title: '团队任务看板',
-    updatedAt: now,
-    roster: [...ROLE_ROSTER],
-    columns: SEED_COLUMNS.map((column) => ({ id: column.id, name: column.name, cards: [] })),
-  };
+function localDateString(date: Date): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
-/** Returns an error message when the raw JSON cannot be used as a task board, else `null`. */
-export function validateBoard(raw: unknown): string | null {
-  if (!raw || typeof raw !== 'object') return 'not an object';
-  const candidate = raw as { columns?: unknown };
-  if (!Array.isArray(candidate.columns) || candidate.columns.length === 0) return 'columns[] required';
-  for (const column of candidate.columns as Array<Record<string, unknown>>) {
-    if (
-      !column ||
-      typeof column.id !== 'string' ||
-      typeof column.name !== 'string' ||
-      !Array.isArray(column.cards)
-    ) {
-      return 'column shape invalid';
+function dayDiff(due: string, today: string): number | undefined {
+  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(due.trim());
+  if (!match) return undefined;
+  const dueMs = Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const todayMs = Date.UTC(Number(today.slice(0, 4)), Number(today.slice(5, 7)) - 1, Number(today.slice(8, 10)));
+  return Math.round((dueMs - todayMs) / 86400000);
+}
+
+function dueState(due: string, today: string): TaskBoardCard['dueState'] {
+  const diff = dayDiff(due, today);
+  if (diff === undefined) return 'none';
+  if (diff < 0) return 'overdue';
+  if (diff === 0) return 'today';
+  if (diff <= DUE_SOON_DAYS) return 'soon';
+  return 'later';
+}
+
+function isDoneColumn(id: string, name: string): boolean {
+  return DONE_COLUMN_IDS.has(id.toLowerCase()) || DONE_COLUMN_NAME.test(name);
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function readFeedback(feedbackPath: string): { entries: TaskBoardFeedback[]; total: number } {
+  if (!fs.existsSync(feedbackPath)) return { entries: [], total: 0 };
+  try {
+    const lines = fs
+      .readFileSync(feedbackPath, 'utf8')
+      .replace(/^\uFEFF/, '')
+      .split(/\r?\n/)
+      .filter((line) => line.trim());
+    const entries: TaskBoardFeedback[] = [];
+    for (const line of lines) {
+      try {
+        const raw = JSON.parse(line) as Record<string, unknown>;
+        entries.push({
+          at: text(raw.at),
+          author: text(raw.author),
+          cardId: text(raw.cardId),
+          title: text(raw.title),
+          from: text(raw.from),
+          to: text(raw.to),
+        });
+      } catch {
+        // a partial trailing line after a crash is skipped
+      }
     }
-    for (const card of column.cards as Array<Record<string, unknown>>) {
-      if (!card || typeof card.id !== 'string' || typeof card.title !== 'string') return 'card shape invalid';
-    }
+    return { entries: entries.slice(-FEEDBACK_LIMIT), total: entries.length };
+  } catch {
+    return { entries: [], total: 0 };
   }
-  return null;
 }
 
-function normalizeComment(raw: unknown, fallbackAt: string, newId: () => string): TaskComment {
-  const item = (raw || {}) as Record<string, unknown>;
-  return {
-    id: String(item.id || newId()),
-    author: String(item.author || ''),
-    text: String(item.text || ''),
-    at: String(item.at || fallbackAt),
-  };
-}
-
-function normalizeActivity(raw: unknown, fallbackAt: string, newId: () => string): TaskActivity {
-  const item = (raw || {}) as Record<string, unknown>;
-  return {
-    id: String(item.id || newId()),
-    type: String(item.type || 'note'),
-    text: String(item.text || ''),
-    author: String(item.author || ''),
-    at: String(item.at || fallbackAt),
-  };
-}
-
-export function normalizeBoard(raw: unknown, options: { now?: string; id?: () => string } = {}): TaskBoard {
-  const now = options.now || new Date().toISOString();
-  const newId = options.id || (() => crypto.randomUUID().slice(0, 8));
-  const source = raw as Record<string, unknown>;
-  const roster = Array.isArray(source.roster) ? (source.roster as unknown[]).map(String) : [...ROLE_ROSTER];
-  const columns = (source.columns as Array<Record<string, unknown>>).map((column) => ({
-    id: String(column.id),
-    name: String(column.name),
-    cards: (column.cards as Array<Record<string, unknown>>).map((card) => {
-      const activity = Array.isArray(card.activity)
-        ? (card.activity as unknown[]).map((entry) => normalizeActivity(entry, now, newId)).slice(-MAX_ACTIVITY)
-        : [];
-      return {
-        id: String(card.id),
-        title: String(card.title),
-        description: String(card.description || ''),
-        priority: normalizePriority(card.priority),
-        assignee: String(card.assignee || ''),
-        labels: Array.isArray(card.labels) ? (card.labels as unknown[]).map(String) : [],
-        due: String(card.due || ''),
-        ...(card.gh === undefined || card.gh === null || card.gh === '' ? {} : { gh: String(card.gh) }),
-        comments: Array.isArray(card.comments)
-          ? (card.comments as unknown[]).map((entry) => normalizeComment(entry, now, newId))
-          : [],
-        activity,
-        createdAt: String(card.createdAt || now),
-        updatedAt: String(card.updatedAt || now),
-      };
-    }),
-  }));
-  return {
-    title: String(source.title || '团队任务看板'),
-    updatedAt: now,
-    roster,
-    columns,
-  };
-}
-
-export type DueBuckets = {
-  overdue: TaskCard[];
-  dueToday: TaskCard[];
-};
-
-function localDayStart(date: Date): number {
-  return new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-}
-
-/** Cards whose due date is before today (overdue) or today (dueToday), using local calendar days. */
-export function dueBuckets(board: TaskBoard, today: Date = new Date()): DueBuckets {
-  const start = localDayStart(today);
-  const overdue: TaskCard[] = [];
-  const dueToday: TaskCard[] = [];
-  for (const column of board.columns) {
-    for (const card of column.cards) {
-      if (!card.due) continue;
-      const due = new Date(`${card.due}T00:00:00`);
-      if (Number.isNaN(due.getTime())) continue;
-      const days = Math.round((localDayStart(due) - start) / 86400000);
-      if (days < 0) overdue.push(card);
-      else if (days === 0) dueToday.push(card);
-    }
-  }
-  return { overdue, dueToday };
-}
+type BoardLocation = { boardPath: string; feedbackPath: string };
 
 /**
- * File-backed task board store for the combined dashboard.
- *
- * Mirrors the Team Task Dashboard API semantics (task CRUD, column CRUD, comments,
- * activity, move feedback) but runs inside the VS Code extension host, so there is no
- * local HTTP server, no login and no SSE — webview messages replace the REST calls.
+ * Find `board.json` + `team-feedback.jsonl`. `input` may point at the dashboard repo, its `data`
+ * folder or `board.json` itself. Without input, TTD_* environment variables and
+ * `team-task-dashboard` folders beside the configured project roots are tried.
  */
-export class TaskBoardStore {
-  private board: TaskBoard | undefined;
-  private readonly now: () => string;
-  private readonly newId: () => string;
-  private readonly author: string;
-  private readonly feedbackFile: string;
-  private readonly backupDir: string;
-
-  constructor(
-    private readonly file: string,
-    options: TaskBoardOptions = {},
-  ) {
-    this.now = options.now || (() => new Date().toISOString());
-    this.newId = options.id || (() => crypto.randomUUID().slice(0, 8));
-    this.author = options.author || '本机用户';
-    const dir = path.dirname(file);
-    this.feedbackFile = path.join(dir, 'team-feedback.jsonl');
-    this.backupDir = path.join(dir, 'backups');
-  }
-
-  get filePath(): string {
-    return this.file;
-  }
-
-  private ensureLoaded(): TaskBoard {
-    if (this.board) return this.board;
-    if (fs.existsSync(this.file)) {
-      try {
-        const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-        const problem = validateBoard(raw);
-        if (!problem) {
-          this.board = normalizeBoard(raw, { now: this.now(), id: this.newId });
-          return this.board;
-        }
-        this.preserveCorruptFile(`invalid: ${problem}`);
-      } catch (error) {
-        this.preserveCorruptFile((error as Error).message);
-      }
+export function resolveTaskBoardLocation(
+  input: string | undefined,
+  projectRoots: string[] = [],
+  env: NodeJS.ProcessEnv = process.env,
+): BoardLocation | undefined {
+  const raw: string[] = [];
+  const push = (value: string | undefined) => {
+    const trimmed = (value || '').trim();
+    if (trimmed && !raw.includes(trimmed)) raw.push(trimmed);
+  };
+  push(input);
+  if (!(input || '').trim()) {
+    push(env.TTD_BOARD_PATH);
+    push(env.TTD_DATA_DIR);
+    const drives = new Set<string>();
+    for (const value of [process.cwd(), os.homedir(), ...projectRoots]) {
+      const match = /^([A-Za-z]):[\\/]/.exec(value || '');
+      if (match) drives.add(`${match[1].toUpperCase()}:\\`);
     }
-    this.board = createSeedBoard(this.now());
-    this.save();
-    return this.board;
+    for (const drive of drives) {
+      push(path.join(drive, 'repos', 'team-task-dashboard'));
+      push(path.join(drive, 'GitHub', 'team-task-dashboard'));
+    }
+    push(path.join(os.homedir(), 'repos', 'team-task-dashboard'));
+    push(path.join(os.homedir(), 'projects', 'team-task-dashboard'));
+    push(path.join(os.homedir(), 'source', 'repos', 'team-task-dashboard'));
+    for (const root of projectRoots) {
+      if (!root) continue;
+      const base = path.basename(root).toLowerCase();
+      if (base === 'team-task-dashboard') push(root);
+      push(path.join(root, 'team-task-dashboard'));
+      push(path.join(path.dirname(root), 'team-task-dashboard'));
+    }
   }
 
-  private preserveCorruptFile(reason: string): void {
+  for (const candidate of raw) {
+    let dataDir: string | undefined;
+    let boardPath: string | undefined;
     try {
-      const target = `${this.file}.corrupt-${Date.now()}.json`;
-      fs.copyFileSync(this.file, target);
-    } catch {
-      // best effort: the file may be unreadable, the seed board takes over
-    }
-  }
-
-  private save(): void {
-    const board = this.board;
-    if (!board) return;
-    board.updatedAt = this.now();
-    fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(board, null, 2), 'utf8');
-    fs.renameSync(tmp, this.file);
-  }
-
-  /** Deep copy so callers (webview payloads, tests) cannot mutate the stored board. */
-  snapshot(): TaskBoard {
-    return JSON.parse(JSON.stringify(this.ensureLoaded())) as TaskBoard;
-  }
-
-  private findCard(id: string): { column: TaskColumn; card: TaskCard; index: number } | undefined {
-    const board = this.ensureLoaded();
-    for (const column of board.columns) {
-      const index = column.cards.findIndex((card) => card.id === id);
-      if (index >= 0) return { column, card: column.cards[index], index };
-    }
-    return undefined;
-  }
-
-  createTask(input: TaskInput): TaskCard {
-    const board = this.ensureLoaded();
-    const column = board.columns.find((candidate) => candidate.id === input.columnId);
-    if (!column) throw new Error('unknown columnId');
-    const title = String(input.title || '').trim();
-    if (!title) throw new Error('title required');
-    const stamp = this.now();
-    const card: TaskCard = {
-      id: this.newId(),
-      title,
-      description: String(input.description || ''),
-      priority: normalizePriority(input.priority),
-      assignee: String(input.assignee || ''),
-      labels: Array.isArray(input.labels) ? input.labels.map(String) : [],
-      due: String(input.due || ''),
-      ...(input.gh === undefined || input.gh === null || input.gh === '' ? {} : { gh: String(input.gh) }),
-      comments: [],
-      activity: [],
-      createdAt: stamp,
-      updatedAt: stamp,
-    };
-    column.cards.unshift(card);
-    this.save();
-    return card;
-  }
-
-  updateTask(id: string, patch: TaskPatch): TaskCard {
-    const board = this.ensureLoaded();
-    const found = this.findCard(id);
-    if (!found) throw new Error('card not found');
-    const { card } = found;
-
-    if (patch.title !== undefined) {
-      const title = String(patch.title).trim();
-      if (title) card.title = title;
-    }
-    if (patch.description !== undefined) card.description = String(patch.description);
-    if (patch.priority !== undefined) card.priority = normalizePriority(patch.priority);
-    if (patch.assignee !== undefined) card.assignee = String(patch.assignee);
-    if (patch.due !== undefined) card.due = String(patch.due);
-    if (patch.labels !== undefined && Array.isArray(patch.labels)) card.labels = patch.labels.map(String);
-    if (patch.gh !== undefined && patch.gh !== null && patch.gh !== '') card.gh = String(patch.gh);
-
-    if (patch.columnId && patch.columnId !== found.column.id) {
-      const target = board.columns.find((column) => column.id === patch.columnId);
-      if (!target) throw new Error('unknown columnId');
-      const stamp = this.now();
-      card.activity = Array.isArray(card.activity) ? card.activity : [];
-      card.activity.push({
-        id: this.newId(),
-        type: 'move',
-        text: `从「${found.column.name}」移到「${target.name}」`,
-        author: this.author,
-        at: stamp,
-      });
-      if (card.activity.length > MAX_ACTIVITY) card.activity.splice(0, card.activity.length - MAX_ACTIVITY);
-      this.appendFeedback({
-        at: stamp,
-        author: this.author,
-        cardId: card.id,
-        title: card.title,
-        from: found.column.name,
-        to: target.name,
-      });
-      found.column.cards.splice(found.index, 1);
-      const position = Number.isInteger(patch.position)
-        ? Math.max(0, Math.min(Number(patch.position), target.cards.length))
-        : target.cards.length;
-      target.cards.splice(position, 0, card);
-    } else if (Number.isInteger(patch.position)) {
-      const cards = found.column.cards;
-      cards.splice(found.index, 1);
-      const position = Math.max(0, Math.min(Number(patch.position), cards.length));
-      cards.splice(position, 0, card);
-    }
-
-    card.updatedAt = this.now();
-    this.save();
-    return card;
-  }
-
-  deleteTask(id: string): { ok: true; id: string } {
-    const found = this.findCard(id);
-    if (!found) throw new Error('card not found');
-    found.column.cards.splice(found.index, 1);
-    this.save();
-    return { ok: true, id };
-  }
-
-  addComment(cardId: string, text: string): TaskComment {
-    const found = this.findCard(cardId);
-    if (!found) throw new Error('card not found');
-    const body = String(text || '').trim();
-    if (!body) throw new Error('text required');
-    if (body.length > MAX_COMMENT_CHARS) throw new Error('text too long (max 2000 chars)');
-    const comment: TaskComment = { id: this.newId(), author: this.author, text: body, at: this.now() };
-    if (!Array.isArray(found.card.comments)) found.card.comments = [];
-    found.card.comments.push(comment);
-    found.card.updatedAt = this.now();
-    this.save();
-    return comment;
-  }
-
-  deleteComment(cardId: string, commentId: string): { ok: true; id: string } {
-    const found = this.findCard(cardId);
-    if (!found) throw new Error('card not found');
-    const comments = Array.isArray(found.card.comments) ? found.card.comments : [];
-    const index = comments.findIndex((comment) => comment.id === commentId);
-    if (index < 0) throw new Error('comment not found');
-    comments.splice(index, 1);
-    found.card.updatedAt = this.now();
-    this.save();
-    return { ok: true, id: commentId };
-  }
-
-  addColumn(name: string): TaskColumn {
-    const board = this.ensureLoaded();
-    const title = String(name || '').trim();
-    if (!title) throw new Error('name required');
-    const column: TaskColumn = { id: this.newId(), name: title, cards: [] };
-    board.columns.push(column);
-    this.save();
-    return column;
-  }
-
-  renameColumn(id: string, name: string): TaskColumn {
-    const board = this.ensureLoaded();
-    const column = board.columns.find((candidate) => candidate.id === id);
-    if (!column) throw new Error('column not found');
-    const title = String(name || '').trim();
-    if (title) column.name = title;
-    this.save();
-    return column;
-  }
-
-  deleteColumn(id: string): { ok: true; id: string } {
-    const board = this.ensureLoaded();
-    const column = board.columns.find((candidate) => candidate.id === id);
-    if (!column) throw new Error('column not found');
-    if (column.cards.length > 0) throw new Error('column not empty');
-    board.columns = board.columns.filter((candidate) => candidate.id !== id);
-    this.save();
-    return { ok: true, id };
-  }
-
-  importBoard(raw: unknown): ImportResult {
-    const problem = validateBoard(raw);
-    if (problem) throw new Error(`invalid board: ${problem}`);
-    fs.mkdirSync(this.backupDir, { recursive: true });
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const backupFile = path.join(this.backupDir, `board-${stamp}.json`);
-    fs.writeFileSync(backupFile, JSON.stringify(this.ensureLoaded(), null, 2), 'utf8');
-    this.board = normalizeBoard(raw, { now: this.now(), id: this.newId });
-    this.save();
-    const board = this.board;
-    return {
-      backup: path.basename(backupFile),
-      columns: board.columns.length,
-      cards: board.columns.reduce((sum, column) => sum + column.cards.length, 0),
-    };
-  }
-
-  exportJson(): string {
-    return JSON.stringify(this.ensureLoaded(), null, 2);
-  }
-
-  feedback(limit = 50): { entries: TaskFeedbackEntry[]; total: number } {
-    const entries: TaskFeedbackEntry[] = [];
-    try {
-      if (fs.existsSync(this.feedbackFile)) {
-        for (const line of fs.readFileSync(this.feedbackFile, 'utf8').split('\n')) {
-          if (!line.trim()) continue;
-          try {
-            entries.push(JSON.parse(line) as TaskFeedbackEntry);
-          } catch {
-            // skip malformed line
-          }
-        }
+      const stat = fs.statSync(candidate);
+      if (stat.isFile()) {
+        boardPath = candidate;
+        dataDir = path.dirname(candidate);
+      } else if (stat.isDirectory()) {
+        const direct = path.join(candidate, 'board.json');
+        const nested = path.join(candidate, 'data', 'board.json');
+        if (fs.existsSync(direct)) boardPath = direct;
+        else if (fs.existsSync(nested)) boardPath = nested;
+        dataDir = boardPath ? path.dirname(boardPath) : undefined;
       }
     } catch {
-      // unreadable feedback file behaves like an empty one
+      // candidate does not exist; keep looking
     }
-    const bounded = Math.max(1, Math.min(MAX_FEEDBACK_LIMIT, Number(limit) || 50));
-    return { entries: entries.slice(-bounded), total: entries.length };
+    if (boardPath && dataDir) return { boardPath, feedbackPath: path.join(dataDir, 'team-feedback.jsonl') };
   }
-
-  private appendFeedback(entry: TaskFeedbackEntry): void {
-    try {
-      fs.mkdirSync(path.dirname(this.feedbackFile), { recursive: true });
-      fs.appendFileSync(this.feedbackFile, JSON.stringify(entry) + '\n', 'utf8');
-    } catch {
-      // non-fatal: board changes still persist
-    }
-  }
+  return undefined;
 }
+
+/** Read-only snapshot of the Team Task Dashboard board. Missing or unreadable data degrades to a warning. */
+export function collectTaskBoard(options: {
+  input?: string;
+  projectRoots?: string[];
+  env?: NodeJS.ProcessEnv;
+  now?: Date;
+}): TaskBoardSnapshot {
+  const warnings: string[] = [];
+  const now = options.now ?? new Date();
+  const today = localDateString(now);
+  const location = resolveTaskBoardLocation(options.input, options.projectRoots ?? [], options.env);
+  const configured = Boolean((options.input || '').trim());
+  const empty: TaskBoardSnapshot = {
+    available: false,
+    path: location?.boardPath ?? '',
+    title: '',
+    updatedAt: '',
+    roster: [],
+    columns: [],
+    cards: [],
+    counts: { cards: 0, open: 0, done: 0, overdue: 0, dueToday: 0, unassigned: 0, comments: 0, feedback: 0 },
+    priorities: {},
+    labels: [],
+    assignees: [],
+    dueBuckets: { overdue: [], today: [], soon: [] },
+    feedback: [],
+    feedbackTotal: 0,
+    feed: [],
+    warnings,
+  };
+
+  if (!location) {
+    if (configured) {
+      warnings.push(
+        `未找到团队任务看板数据：${options.input}（应为 team-task-dashboard 仓库、data 目录或 board.json）`,
+      );
+    }
+    return empty;
+  }
+  if (!fs.existsSync(location.boardPath)) {
+    warnings.push(`任务看板文件不存在：${location.boardPath}`);
+    return empty;
+  }
+
+  let raw: RawBoard;
+  try {
+    raw = JSON.parse(fs.readFileSync(location.boardPath, 'utf8').replace(/^\uFEFF/, '')) as RawBoard;
+  } catch (error) {
+    warnings.push(`无法读取任务看板：${(error as Error).message}`);
+    return empty;
+  }
+  if (!raw || !Array.isArray(raw.columns)) {
+    warnings.push('任务看板格式无效：缺少 columns[]');
+    return empty;
+  }
+
+  const cards: TaskBoardCard[] = [];
+  const columns: TaskBoardColumn[] = [];
+  const feed: TaskBoardFeedItem[] = [];
+  let commentsTotal = 0;
+  for (const rawColumn of raw.columns as RawColumn[]) {
+    if (!rawColumn || typeof rawColumn !== 'object') continue;
+    const columnId = text(rawColumn.id);
+    const columnName = text(rawColumn.name) || columnId;
+    const done = isDoneColumn(columnId, columnName);
+    const columnCards: TaskBoardCard[] = [];
+    for (const rawCard of asArray(rawColumn.cards) as RawCard[]) {
+      if (!rawCard || typeof rawCard !== 'object') continue;
+      const id = text(rawCard.id);
+      const title = text(rawCard.title);
+      if (!id || !title) continue;
+      const due = text(rawCard.due);
+      const comments = asArray(rawCard.comments) as Array<Record<string, unknown>>;
+      const activity = asArray(rawCard.activity) as Array<Record<string, unknown>>;
+      const priority = text(rawCard.priority) || 'P2';
+      const card: TaskBoardCard = {
+        id,
+        title,
+        description: text(rawCard.description),
+        priority,
+        assignee: text(rawCard.assignee),
+        labels: asArray(rawCard.labels).map((label) => text(label)).filter(Boolean),
+        due,
+        gh: text(rawCard.gh) || undefined,
+        columnId,
+        columnName,
+        done,
+        commentCount: comments.length,
+        activityCount: activity.length,
+        updatedAt: text(rawCard.updatedAt),
+        dueState: dueState(due, today),
+        lastMove: [...activity].reverse().map((item) => text(item.text)).find((value) => value) || undefined,
+      };
+      columnCards.push(card);
+      cards.push(card);
+      commentsTotal += comments.length;
+      for (const comment of comments) {
+        feed.push({
+          id: `${id}:c:${text(comment.id)}`,
+          cardId: id,
+          cardTitle: title,
+          columnName,
+          type: 'comment',
+          text: text(comment.text),
+          author: text(comment.author) || '匿名',
+          at: text(comment.at),
+        });
+      }
+      for (const item of activity) {
+        feed.push({
+          id: `${id}:a:${text(item.id)}`,
+          cardId: id,
+          cardTitle: title,
+          columnName,
+          type: text(item.type) || 'note',
+          text: text(item.text),
+          author: text(item.author) || '匿名',
+          at: text(item.at),
+        });
+      }
+    }
+    columns.push({ id: columnId, name: columnName, done, cards: columnCards });
+  }
+
+  feed.sort((a, b) => b.at.localeCompare(a.at));
+
+  const priorities: Record<string, number> = {};
+  const labelCounts = new Map<string, number>();
+  const assigneeRows = new Map<string, { total: number; open: number; done: number; overdue: number }>();
+  const dueBuckets: TaskBoardSnapshot['dueBuckets'] = { overdue: [], today: [], soon: [] };
+  let open = 0;
+  let doneCount = 0;
+  let unassigned = 0;
+  for (const card of cards) {
+    priorities[card.priority] = (priorities[card.priority] ?? 0) + 1;
+    for (const label of card.labels) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+    if (card.done) doneCount += 1;
+    else open += 1;
+    if (!card.assignee) unassigned += 1;
+    else {
+      const row = assigneeRows.get(card.assignee) ?? { total: 0, open: 0, done: 0, overdue: 0 };
+      row.total += 1;
+      if (card.done) row.done += 1;
+      else row.open += 1;
+      if (!card.done && card.dueState === 'overdue') row.overdue += 1;
+      assigneeRows.set(card.assignee, row);
+    }
+    if (!card.done) {
+      if (card.dueState === 'overdue') dueBuckets.overdue.push(card);
+      else if (card.dueState === 'today') dueBuckets.today.push(card);
+      else if (card.dueState === 'soon') dueBuckets.soon.push(card);
+    }
+  }
+  const sortedPriorityMap: Record<string, number> = {};
+  for (const key of [...PRIORITY_ORDER, ...Object.keys(priorities).filter((key) => !PRIORITY_ORDER.includes(key)).sort()]) {
+    if (priorities[key]) sortedPriorityMap[key] = priorities[key];
+  }
+
+  const assignees: TaskBoardAssignee[] = Array.from(assigneeRows.entries())
+    .map(([assignee, row]) => ({ assignee, ...row }))
+    .sort((a, b) => b.total - a.total || b.overdue - a.overdue || a.assignee.localeCompare(b.assignee));
+  const labels = Array.from(labelCounts.entries())
+    .map(([label, count]) => ({ label, count }))
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+
+  const feedback = readFeedback(location.feedbackPath);
+
+  return {
+    available: true,
+    path: location.boardPath,
+    title: text(raw.title) || '团队任务看板',
+    updatedAt: text(raw.updatedAt),
+    roster: asArray(raw.roster).map((name) => text(name)).filter(Boolean),
+    columns,
+    cards,
+    counts: {
+      cards: cards.length,
+      open,
+      done: doneCount,
+      overdue: dueBuckets.overdue.length,
+      dueToday: dueBuckets.today.length,
+      unassigned,
+      comments: commentsTotal,
+      feedback: feedback.total,
+    },
+    priorities: sortedPriorityMap,
+    labels,
+    assignees,
+    dueBuckets,
+    feedback: feedback.entries,
+    feedbackTotal: feedback.total,
+    feed: feed.slice(0, FEED_LIMIT),
+    warnings,
+  };
+}
+
+/** Normalise an assignee / roster display name for matching against agent profiles. */
+export function assigneeKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+const ASSIGNEE_ALIASES: Record<string, string> = {
+  'freecad cooling designer': 'freecad-cad-designer',
+};
+
+export { ASSIGNEE_ALIASES };

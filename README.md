@@ -13,7 +13,7 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 - Kanban 泳道：待办、进行中、已阻塞、已完成、未跟踪。
 - 按项目查看 Git 分支、未提交变更、待办统计、活跃会话与近期交付。
 - 看板下方为「进行中会话待办 / 最近收工台账」左右各半的两列：左列列出正在运行会话里未完成的事项，点击条目即可打开对应会话；面板过窄（宽度 < 720px，例如侧边栏）时自动回退为上下两行。
-- **团队视图**：标题栏「团队 / 项目进度」按钮切换。按功能分成 6 个区：① 团队概览 KPI（工单、槽位、待决、编制、干预率，样本不足报 null）；② 工单流转（人工待决 → 执行中 → 已结束三段泳道；「工作中」同时列出当前运行中的会话卡片，点击打开会话）；③ 团队分组（按 `memory/agents/<slug>/profile.md` 的 `domains` 把代理分成调度与编排 / 软件产品交付 / 数据与佐证 / 报告与演示 / 工程设计与仿真 / 专项分析，未登记成员兜底；每人显示 router/worker、domain、技能、open / 待审阅 / 受阻 / 失败 / 收工）；④ 调度控制（3+1 槽位占用与待决 `human_action`）；⑤ 记忆资产（L0/L1/L2、技能引用、工具卡、收工运行、资产登记类型与图谱关系）；⑥ 最近收工。数据来自 `agentProgress.memoryRoot` 下的 `agents/*/profile.md`、`tickets/tickets.db`（只读）、`graph/graph.json`、`assets/registry.md` 与 `l0/l1/l2`，缺失时只告警不崩溃。
+- **团队视图**：标题栏「团队 / 项目进度」按钮切换。按功能分成 7 个区：① 团队概览 KPI（工单、槽位、待决、编制、干预率、看板未完成，样本不足报 null）；② 工单流转（人工待决 → 执行中 → 已结束三段泳道；「工作中」同时列出当前运行中的会话卡片，点击打开会话）；③ 团队分组（按 `memory/agents/<slug>/profile.md` 的 `domains` 把代理分成调度与编排 / 软件产品交付 / 数据与佐证 / 报告与演示 / 工程设计与仿真 / 专项分析，未登记成员兜底；每人显示 router/worker、domain、技能、open / 待审阅 / 受阻 / 失败 / 收工 / 看板卡片）；④ **任务看板（Team Task Dashboard）**：只读融合 team-task-dashboard 的 `data/board.json`——列与卡片（优先级 P0–P3、负责人、标签、截止日期、评论/活动计数）、逾期/今日/未来 7 天到期提醒、负责人负载（并匹配到团队成员）、聚合活动流与 `team-feedback.jsonl` 手动调整回传；⑤ 调度控制（3+1 槽位占用与待决 `human_action`）；⑥ 记忆资产（L0/L1/L2、技能引用、工具卡、收工运行、资产登记类型与图谱关系）；⑦ 最近收工。数据来自 `agentProgress.memoryRoot` 下的 `agents/*/profile.md`、`tickets/tickets.db`（只读）、`graph/graph.json`、`assets/registry.md` 与 `l0/l1/l2`，以及可选的 `agentProgress.taskBoardPath`，缺失时只告警不崩溃。
 - 过滤项目与任务；可打开项目目录或 Copilot 会话。
 - 项目卡片上的「＋ 加入任务看板」会在任务看板「待办池」创建一张跟进卡片（带上项目目录与当前会话标题）。
 - 导出聚合进度快照 JSON。
@@ -33,6 +33,8 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 - **导入 / 导出**：导出任务看板 JSON；导入替换前自动快照到 `backups/board-<时间戳>.json`，可直接导入原 team-task-dashboard 的 `data/board.json`。
 - **GitHub Issues 同步**（可选）：配置 `agentProgress.githubRepo` 且本机 `gh` 已登录时，可从 GitHub 导入 open issues、在 Issues 视图批量/单条导入看板，并把卡片推送为 Issue（按 `gh` 编号幂等）。
 - **成员名册**：默认内置 22 个团队 sub-agent 名称作为负责人候选。
+
+> 任务看板标签页编辑的是本机任务看板文件（`agentProgress.taskBoardFile`）；团队视图里的「任务看板（Team Task Dashboard）」分区只读展示 team-task-dashboard 的 `data/board.json`（`agentProgress.taskBoardPath`）。两者数据源独立，可在看板标签页点「导入」把后者的 board.json 复制进本机任务看板再编辑。
 
 ### 项目状态推导
 
@@ -63,7 +65,7 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 - 项目 `.copilot/todos.json`、`TODO.md` 或 `AGENTS.md` 中的待办。
 - 可选的 Copilot memory `agents/*/runs/*/run.json` 交付记录。
 
-读取的数据用于本机 Dashboard 与用户主动导出的 JSON。插件本身不发送遥测、不上传数据。项目扫描根目录默认为空；Copilot 会话仍可用于发现关联项目。用户可在 Settings 中配置 `agentProgress.projectRoots`、`agentProgress.sessionStateRoot` 和 `agentProgress.memoryRoot`。
+读取的数据用于本机 Dashboard 与用户主动导出的 JSON。插件本身不发送遥测、不上传数据。项目扫描根目录默认为空；Copilot 会话仍可用于发现关联项目。用户可在 Settings 中配置 `agentProgress.projectRoots`、`agentProgress.sessionStateRoot`、`agentProgress.memoryRoot` 和 `agentProgress.taskBoardPath`。
 
 任务看板数据保存在 `agentProgress.taskBoardFile`（默认为扩展全局存储目录下的 `task-board.json`）；移动记录追加到同目录的 `team-feedback.jsonl`，导入快照写入同目录 `backups/`。仅当你在界面中点击 GitHub Issues 相关按钮且配置了 `agentProgress.githubRepo` 时，扩展才会调用本机 `gh` CLI 访问 GitHub。
 
@@ -86,6 +88,7 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 | `agentProgress.projectRoots` | `[]` | 扫描根目录。根目录自身是项目时直接收录，否则扫描其一级子目录。 |
 | `agentProgress.sessionStateRoot` | 自动 | Copilot session-state 目录。 |
 | `agentProgress.memoryRoot` | 自动 | Copilot memory 目录。 |
+| `agentProgress.taskBoardPath` | 空 | Team Task Dashboard（team-task-dashboard）仓库目录、`data` 目录或 `board.json` 路径；留空时自动尝试 `TTD_BOARD_PATH` / `TTD_DATA_DIR`、项目根旁、同盘 `repos` / `GitHub` 目录及用户目录 `repos` / `projects` 下的 `team-task-dashboard`。 |
 | `agentProgress.sessionLimit` | 300 | 扫描的最近会话数。 |
 | `agentProgress.runLimit` | 200 | 读取的最近交付记录数。 |
 | `agentProgress.activeWindowHours` | 24 | 会话活跃时间窗口。 |

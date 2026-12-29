@@ -53,9 +53,57 @@ test('merged dashboard keeps the team view and the task board side by side', () 
   assert.ok(script[1].includes('acquireVsCodeApi'));
 });
 
+test('merged dashboard renders the read-only team task board zone next to the editable board tab', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const { renderHtml } = require(path.join(root, 'out', 'render.js'));
+  const { collectTeam } = require(path.join(root, 'out', 'core', 'team.js'));
+  const { createSeedBoard } = require(path.join(root, 'out', 'core', 'taskBoardStore.js'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-merged-'));
+  try {
+    const dataDir = path.join(dir, 'data');
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, 'board.json'),
+      JSON.stringify({
+        title: '团队任务看板',
+        columns: [
+          { id: 'backlog', name: '待办池', cards: [{ id: 'bc1', title: '只读卡', priority: 'P0', assignee: 'Agent A', labels: ['v2'], due: '' }] },
+        ],
+      }),
+      'utf8',
+    );
+    const team = collectTeam(dir, [], { taskBoardPath: dataDir });
+    assert.strictEqual(team.taskBoard.available, true, 'team snapshot must carry the read-only board');
+    const html = renderHtml(
+      {
+        generatedAt: new Date().toISOString(),
+        sessionStateRoot: '',
+        memoryRoot: '',
+        projectRoots: [],
+        projects: [],
+        recentRuns: [],
+        liveTodos: [],
+        team,
+        warnings: [],
+      },
+      { nonce: 'both', cspSource: 'vscode-resource:', board: createSeedBoard(new Date().toISOString()), feedback: [] },
+    );
+    assert.ok(html.includes('data-zone="board"'), 'team view keeps the read-only task board zone');
+    assert.ok(html.includes('data-card="bc1"'), 'read-only board card renders');
+    assert.ok(html.includes('id="view-tasks"') && html.includes('data-tab="tasks"'), 'editable task board tab still renders');
+    const script = html.match(/<script nonce="both">([\s\S]*?)<\/script>/);
+    assert.ok(script);
+    assert.doesNotThrow(() => new Function(script[1]), 'combined page script must parse');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('rendered dashboard embeds the task board and a parseable client script', () => {
   const { renderHtml } = require(path.join(root, 'out', 'render.js'));
-  const { createSeedBoard } = require(path.join(root, 'out', 'core', 'taskBoard.js'));
+  const { createSeedBoard } = require(path.join(root, 'out', 'core', 'taskBoardStore.js'));
   const board = createSeedBoard('2026-12-28T00:00:00.000Z');
   board.columns[0].cards.push({
     id: 'k1',

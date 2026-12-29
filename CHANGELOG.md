@@ -1,12 +1,23 @@
 # Changelog
 
+## 0.6.0 - 2026-12-29
+
+- Merge the local 0.5.0 task-board work with the remote 0.5.1 line from `origin/main` (PR #1 diff review + reconciliation):
+  - Keep the 0.5.1 team-view **任务看板（Team Task Dashboard）** zone (read-only `data/board.json` integration via `agentProgress.taskBoardPath`, due buckets, assignee workload matched to team members, activity feed, manual-move feedback), per-member 看板 chips, per-group 看板未完成 counts and the 看板未完成 KPI.
+  - Keep the interactive **任务看板** tab (local board store, columns/cards/comments/activity, drag-and-drop, list / calendar / issues / activity views, presets, due alerts and notifications, manual-move feedback, import/export with backups, optional GitHub Issues sync) and the **＋ 加入任务看板** project-card action, plus `agentProgress.taskBoardFile` and `agentProgress.githubRepo`.
+  - Split the two task-board modules to avoid the add/add collision: `src/core/taskBoard.ts` stays the read-only Team Task Dashboard reader; the editable store lives in `src/core/taskBoardStore.ts` (tests in `test/taskBoardStore.test.js`).
+  - 30-second fallback check default, team view, live todos pane and Agent Host chat opening are unchanged.
+
+## 0.5.1 - 2026-12-29
+
+- Change the fallback progress check interval (`agentProgress.progressCheckSeconds`) default from 300 s to 30 s; explicit user settings and the legacy `refreshIntervalMinutes` fallback are unchanged. Update docs and tests to the 30 s default.
+
 ## 0.5.0 - 2026-12-29
 
-- Reconcile the 0.4.x line (team view, live todos pane, chat-session catalog) with the 0.3.x task board line in one extension:
-  - Keep the 0.4.2 features unchanged: six-zone 团队视图 (team overview KPIs, ticket flow bands with running sessions, domain groups, 3+1 slots / pending human_action, memory assets, recent closeouts), the split 进行中会话待办 / 最近收工台账 panes, and opening the chat that owns an Agent Host session.
-  - Restore the 团队任务看板 tab (columns, cards, comments/activity, drag-and-drop, list / calendar / issues / activity views, filter presets, due alerts, manual-move feedback, import/export, optional GitHub Issues sync) and the **＋ 加入任务看板** project-card action.
-  - The header now hosts two tabs (项目进度 / 任务看板); the existing 团队 toggle lives inside 项目进度, and in-place refresh still keeps scroll offsets for lanes, panes, columns, team view and task board state.
-- Restore the 30-second default fallback interval (`agentProgress.progressCheckSeconds` default 30) and the task board settings (`taskBoardFile`, `githubRepo`).
+- Integrate the **team-task-dashboard** artifact into the team view as a new 任务看板 zone (read-only): columns and cards from `data/board.json` with P0–P3 priority, assignee, labels, due date, comment / activity counts and latest move; overdue / due-today / next-7-days reminders; priority and label distribution; assignee workload (`team.assignees`) matched to team members (including the `FreeCAD Cooling Designer` alias); aggregated comment + activity feed; and the `team-feedback.jsonl` manual-move feedback log.
+- New setting `agentProgress.taskBoardPath` (also `--board` / `--task-board` CLI flags; when empty, auto-discovers `TTD_BOARD_PATH` / `TTD_DATA_DIR`, a `team-task-dashboard` folder beside project roots, under the same drive's `repos` / `GitHub` folders, or under the user's `repos` / `projects` folders). The board data folder is watched so external dashboard edits refresh the view.
+- Carry board assignments into the existing 0.4.x team view: per-member 看板 / 未完成 / 逾期 chips, per-group 看板未完成 counts, and an overview KPI for open board cards. Missing or invalid board data degrades to an in-zone hint without breaking the team view.
+- Add `taskBoard.test.js` covering board parsing, due buckets, feedback feed, assignee matching, rendering and `--team --board` CLI output.
 
 ## 0.4.2 - 2026-12-21
 
