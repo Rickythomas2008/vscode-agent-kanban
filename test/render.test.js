@@ -215,3 +215,11 @@ test('renderContent splits the header summary from the board body for in-place r
   const shell = renderContent(undefined);
   assert.ok(shell.body.includes('正在扫描'));
 });
+
+test('task board is the default view when the dashboard opens', () => {
+  const html = render([]);
+  assert.ok(html.includes('class="view-tab active" data-tab="tasks"'), '任务看板 tab must start active');
+  assert.ok(!html.includes('class="view-tab active" data-tab="progress"'), '项目进度 tab must not start active');
+  assert.ok(html.includes('<div id="view-progress" hidden>'), '项目进度 view must start hidden');
+  assert.ok(html.includes('data-tab="progress"') && html.includes('data-tab="tasks"'), 'both tabs must still render');
+});

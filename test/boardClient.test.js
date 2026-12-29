@@ -166,3 +166,12 @@ test('progress board renders the add-to-task-board action for project cards', ()
   assert.ok(html.includes('＋ 加入任务看板'));
   assert.ok(!html.includes('运行中'), 'idle project must not render a running label');
 });
+
+test('client opens on the task board tab', () => {
+  assert.ok(clientSource.includes("tab: 'tasks'"), 'initial tab state must be the task board');
+  assert.ok(clientSource.includes('setTab(state.tab)'), 'init must apply the default tab');
+  assert.ok(
+    /if \(state\.tab === 'progress'\) filter\.focus\(\)/.test(clientSource),
+    'init must not focus the hidden project filter while the task board is the default view',
+  );
+});

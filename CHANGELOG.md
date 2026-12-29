@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- 插件启用 / 打开 Dashboard 时默认显示 **任务看板** 标签页：`renderHtml` 初始把 `data-tab="tasks"` 置为 active 并隐藏 `#view-progress`，webview 客户端默认 `tab: 'tasks'` 并在 init 调 `setTab(state.tab)` 应用；「项目进度」标签页仍可一键切换（任务看板默认视图下不再自动聚焦隐藏的项目筛选框）。
+
 ## 0.6.0 - 2026-12-29
 
 - Merge the local 0.5.0 task-board work with the remote 0.5.1 line from `origin/main` (PR #1 diff review + reconciliation):
