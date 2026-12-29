@@ -2,7 +2,7 @@
   "name": "agent-progress-kanban",
   "displayName": "Agent 进度与团队任务看板",
   "description": "在 VS Code 中查看多个项目的 Agent 进度、团队视图、待办、Git 与交付，并用团队任务看板管理任务卡片。",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "zefeng",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "media/marketplace-icon.png",
