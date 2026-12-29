@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 const Module = require('node:module');
+const os = require('node:os');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
@@ -19,10 +21,12 @@ function installFakeVscode(config = { watchSessionFiles: false }) {
     statusBarItems: [],
     provider: undefined,
     outputLines: [],
+    tabGroups: { all: [{ tabs: [] }], activeTabGroup: { activeTab: undefined } },
   };
 
   const fakeVscode = {
     window: {
+      tabGroups: captured.tabGroups,
       createOutputChannel: () => ({
         appendLine(line) {
           captured.outputLines.push(line);
@@ -100,19 +104,39 @@ function installFakeVscode(config = { watchSessionFiles: false }) {
       },
       getCommands: async () => [
         'workbench.action.chat.openSessionInEditorGroup',
-        'workbench.action.chat.openSessionInAgentsWindow',
         'vscode.openFolder',
         'revealInExplorer',
       ],
       executeCommand: async (command, ...args) => {
         captured.executed.push({ command, args });
         if (command === 'revealInExplorer') captured.revealed.push(args[0] && args[0].fsPath);
+        if (command === 'workbench.action.chat.openSessionInEditorGroup') {
+          const resource = args[0] && args[0].resource;
+          const group = captured.tabGroups.all[0];
+          if (resource && group && !group.tabs.some((tab) => tab.input.uri.toString() === resource.toString())) {
+            group.tabs.push({ label: 'session', input: { uri: resource } });
+          }
+          if (resource) captured.tabGroups.activeTabGroup.activeTab = { label: 'session', input: { uri: resource } };
+        }
       },
     },
     env: { clipboard: { writeText: async () => undefined } },
     Uri: {
       file: (fsPath) => ({ fsPath, scheme: 'file' }),
-      from: (parts) => ({ ...parts, toString: () => `${parts.scheme}://${parts.authority}${parts.path}` }),
+      from: (parts) => ({
+        ...parts,
+        toString: () => `${parts.scheme}:${parts.authority ? `//${parts.authority}` : ''}${parts.path}`,
+      }),
+      parse: (value) => {
+        const match = /^([^:]+):(?:(\/\/[^/]*))?(\/.*)$/.exec(value);
+        const authority = match[2] ? match[2].slice(2) : '';
+        return {
+          scheme: match[1],
+          authority,
+          path: match[3],
+          toString: () => `${match[1]}:${authority ? `//${authority}` : ''}${match[3]}`,
+        };
+      },
     },
     ViewColumn: { Active: 1 },
     StatusBarAlignment: { Left: 1, Right: 2 },
@@ -133,7 +157,7 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   const manifest = require(path.join(root, 'package.json'));
   const extension = require(path.join(root, 'out', 'extension.js'));
 
-  // Capture the progress timer instead of waiting 300 s for a real tick.
+  // Capture the progress timer instead of waiting 30 s for a real tick.
   const realSetInterval = global.setInterval;
   const intervals = [];
   global.setInterval = (fn, ms) => {
@@ -147,16 +171,18 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.ok(manifest.contributes.views.agentProgress.some((view) => view.id === 'agentProgress.dashboard'));
   assert.ok(manifest.contributes.viewsContainers.activitybar.some((container) => container.id === 'agentProgress'));
 
+  const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-extension-'));
   const subscriptions = [];
   extension.activate({
     subscriptions,
     extensionUri: 'file:///extension',
-    extension: { packageJSON: { version: '0.1.0' } },
+    globalStorageUri: { fsPath: storage },
+    extension: { packageJSON: { version: '0.5.0' } },
   });
 
   assert.ok(captured.panel, 'dashboard panel must open on activation');
   assert.strictEqual(captured.panel.type, 'agentProgress.panel');
-  assert.strictEqual(captured.panel.title, 'Agent 项目进度看板');
+  assert.strictEqual(captured.panel.title, 'Agent 进度与任务看板');
   assert.strictEqual(captured.panel.column, 1, 'dashboard opens in the active editor column');
   assert.strictEqual(captured.panelOptions.retainContextWhenHidden, true);
   assert.strictEqual(captured.provider.viewType, 'agentProgress.dashboard', 'sidebar provider must be registered');
@@ -175,17 +201,17 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.strictEqual(captured.statusBarItems.length, 1, 'a persistent dashboard entry must be available');
   assert.strictEqual(captured.statusBarItems[0].command, 'agentProgress.openPanel');
   assert.ok(
-    captured.statusBarItems[0].tooltip.startsWith('打开项目进度看板'),
+    captured.statusBarItems[0].tooltip.startsWith('打开 Agent 进度与任务看板'),
     'dashboard status bar entry must describe itself',
   );
   assert.ok(captured.statusBarItems[0].visible, 'dashboard status bar entry must be shown');
   assert.strictEqual(
     captured.provider.provider.checkIntervalMs(),
-    300000,
-    'progress checks must default to one every 300 seconds',
+    30000,
+    'progress checks must default to one every 30 seconds',
   );
   assert.ok(
-    captured.outputLines.some((line) => line.includes('[timer] 每 300 秒')),
+    captured.outputLines.some((line) => line.includes('[timer] 每 30 秒')),
     'the progress timer must be scheduled and logged',
   );
 
@@ -197,8 +223,8 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.ok(webview.html.includes('id="refresh"'), 'editor dashboard refresh button must render');
   assert.ok(webview.html.includes('data-action="open-folder"'), 'project folder links must exist');
   assert.ok(
-    captured.statusBarItems[0].tooltip.includes('兜底检查每 300 秒'),
-    'status bar must show the 300 s fallback check cadence after a scan',
+    captured.statusBarItems[0].tooltip.includes('兜底检查每 30 秒'),
+    'status bar must show the 30 s fallback check cadence after a scan',
   );
   assert.ok(
     captured.outputLines.some((line) => line.includes('scan ok:') && line.includes('(panel)')),
@@ -283,25 +309,48 @@ test('extension opens dashboard in an editor tab on activation', async () => {
     title: '测试会话',
   });
   await new Promise((resolve) => setTimeout(resolve, 600));
-  const sessionCall = captured.executed.find((call) => call.command.startsWith('workbench.action.chat.openSession'));
+  const sessionCalls = () =>
+    captured.executed.filter((call) => call.command.startsWith('workbench.action.chat.openSession'));
+  const sessionCall = sessionCalls()[0];
   assert.ok(sessionCall, 'openSession must invoke a chat session command');
   const arg = sessionCall.args[0] || {};
-  const resource = arg.resource || arg.sessionResource;
+  const resource = arg.resource;
   assert.ok(resource, 'session command must receive a resource');
-  assert.strictEqual(resource.scheme, 'agent-host-session');
-  assert.strictEqual(resource.authority, 'local');
+  assert.strictEqual(resource.scheme, 'copilotcli', 'the resource must use a scheme VS Code can resolve');
+  assert.ok(!resource.authority, 'a //local/ authority makes the session lookup miss');
   assert.strictEqual(resource.path, '/8bd636ca-2c75-4ba7-9979-66252df6be84');
+  assert.strictEqual(sessionCalls().length, 1, 'the first shape that opens a tab ends the attempt chain');
+
+  const warningsBeforeReopen = captured.executed.length;
+  captured.outputLines.length = 0;
+  webview.handler({
+    type: 'openSession',
+    sessionId: '8bd636ca-2c75-4ba7-9979-66252df6be84',
+    root,
+    title: '测试会话',
+  });
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.strictEqual(sessionCalls().length, 2, 'reopening an open session must still run the command');
+  assert.ok(
+    captured.outputLines.some((line) => line.includes('[open-session] opened')),
+    'revealing an already open session counts as opened',
+  );
+  assert.ok(
+    !captured.outputLines.some((line) => line.includes('falling back')),
+    'no fallback warning when the session tab is already open',
+  );
+  assert.ok(captured.executed.length >= warningsBeforeReopen, 'reopening must not fail the flow');
 
   const timerLogsBefore = captured.outputLines.filter((line) => line.includes('[timer] 每')).length;
   captured.panel.disposeHandler?.();
   assert.ok(
     captured.outputLines.filter((line) => line.includes('[timer] 每')).length > timerLogsBefore,
-    'closing the dashboard must keep the 300 s background check scheduled',
+    'closing the dashboard must keep the 30 s background check scheduled',
   );
 
   const timer = intervals[intervals.length - 1];
   assert.ok(timer, 'a progress timer must be scheduled');
-  assert.strictEqual(timer.ms, 300000, 'the progress timer must fire every 300 seconds');
+  assert.strictEqual(timer.ms, 30000, 'the progress timer must fire every 30 seconds');
   const scansBeforeTick = captured.outputLines.filter((line) => line.includes('scan ok:')).length;
   timer.fn();
   assert.ok(
@@ -309,10 +358,11 @@ test('extension opens dashboard in an editor tab on activation', async () => {
     'a timer tick must run a new progress check',
   );
   assert.ok(
-    captured.outputLines.some((line) => line.includes('(timer/5m)')),
+    captured.outputLines.some((line) => line.includes('(timer/30s)')),
     'timer-driven checks must be logged as such',
   );
   global.setInterval = realSetInterval;
 
   for (const item of subscriptions) item.dispose?.();
+  fs.rmSync(storage, { recursive: true, force: true });
 });

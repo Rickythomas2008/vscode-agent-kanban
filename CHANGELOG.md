@@ -1,5 +1,50 @@
 # Changelog
 
+## 0.5.0 - 2026-12-29
+
+- Reconcile the 0.4.x line (team view, live todos pane, chat-session catalog) with the 0.3.x task board line in one extension:
+  - Keep the 0.4.2 features unchanged: six-zone 团队视图 (team overview KPIs, ticket flow bands with running sessions, domain groups, 3+1 slots / pending human_action, memory assets, recent closeouts), the split 进行中会话待办 / 最近收工台账 panes, and opening the chat that owns an Agent Host session.
+  - Restore the 团队任务看板 tab (columns, cards, comments/activity, drag-and-drop, list / calendar / issues / activity views, filter presets, due alerts, manual-move feedback, import/export, optional GitHub Issues sync) and the **＋ 加入任务看板** project-card action.
+  - The header now hosts two tabs (项目进度 / 任务看板); the existing 团队 toggle lives inside 项目进度, and in-place refresh still keeps scroll offsets for lanes, panes, columns, team view and task board state.
+- Restore the 30-second default fallback interval (`agentProgress.progressCheckSeconds` default 30) and the task board settings (`taskBoardFile`, `githubRepo`).
+
+## 0.4.2 - 2026-12-21
+
+- Fill the team view **工作中** lane with the sessions running right now (in addition to `phase = working` tickets): each running session is a card with title, project, attached/recent marker and relative time, clickable to open the chat. The lane count, the 执行中 band count and the header meta now include running sessions.
+- Add a **运行中会话** KPI to 团队概览 and expose `runningSessions` on the `--team` JSON snapshot. `--team` now reuses the scanned snapshot instead of re-reading tickets separately, so it stays consistent with the project board.
+- Add a test covering the working lane cards, counts and open-session attributes.
+
+## 0.4.1 - 2026-12-21
+
+- Rework the **团队视图** into six functional zones: 团队概览 KPI, 工单流转（人工待决 → 执行中 → 已结束）, 团队分组, 调度控制（3+1 槽位 + 待决 `human_action`）, 记忆资产（L0/L1/L2、技能引用、工具卡、收工运行、资产登记类型、图谱关系）and 最近收工.
+- Group agents by the `domains` recorded in `memory/agents/<slug>/profile.md` instead of showing a flat list: 调度与编排 / 软件产品交付 / 数据与佐证 / 报告与演示 / 工程设计与仿真 / 专项分析, with 未登记成员 as fallback. The roster now includes agents with no runs or tickets, shows router/worker (from `_tools/agent_catalog.py`), domains, skills and per-agent open / 待审阅 / 受阻 / 失败 / 收工 counts.
+- Extend the team JSON snapshot with `groups`, `assets` (including registry counts by type) and `recentRuns`; ignore the `_template` run record; keep team scroll offset and the toggle's `aria-pressed` state across in-place refresh.
+- Add tests for domain grouping, the ungrouped fallback, asset counts and the six zone markers.
+
+## 0.4.0 - 2026-12-21
+
+- Add a **团队视图** (toggle button in the dashboard header): read-only ticket lanes for the seven auto-delegation phases plus ended, 3+1 slot occupancy, pending `human_action` decisions, and per-agent recent closeouts / blocked / failed counts.
+- Read team data from `~/.copilot/memory/tickets/tickets.db` with `node:sqlite` in read-only mode, plus `memory/graph/graph.json` and `memory/assets/registry.md`; missing or older databases degrade with a warning instead of breaking the dashboard. Metrics with fewer than 10 finished tickets report a null interruption rate.
+- Add CLI `--team [--memory <root>]` to print the team snapshot JSON, and include a compact `team` summary in `--full`/summary output.
+- Keep the existing project board, in-place refresh, filter, scroll retention and local-only privacy behavior unchanged. Add team tests to the smoke suite.
+
+## 0.3.1 - 2026-12-08
+
+- Lay out「进行中会话待办」and「最近收工台账」as two equal columns instead of two stacked rows; each pane keeps its own scroll, and a panel narrower than 720px (the sidebar webview) falls back to the stacked layout.
+
+- Fix session links still dead for Agent Host sessions: a session-state folder is an SDK session, not a chat, so `copilotcli:/<folder id>` is refused by VS Code ("Session identity was not advertised by its agent host"). The extension now reads the Agent Host catalog (`<globalStorage>/agent-host.db`, `chats_v2.provider_data.sdkSessionId` → `owner_session_uri`) through `node:sqlite`, with a text-scan fallback for hosts without it, and opens **the chat that owns the session**. On this machine that maps 331 sessions to their chats, 137 of them registered and openable.
+- Ask the Agents window (`workbench.action.chat.openSessionInAgentsWindow`) to reveal the chat when no editor tab appears; the fallback dialog now states the reason and only opens the project folder when you pick that action (it used to open a window unconditionally, after claiming it already had).
+- Log the resolved owner and catalog source on every open attempt, so the output channel explains a dead click instead of repeating the generic warning.
+
+## 0.3.0 - 2026-12-01
+
+- Split the bottom-right region in half: the new "进行中会话待办" pane lists the open todos (titles, not just counts) of sessions that are running right now, ranked in-progress → blocked → pending, up to 60 items; clicking an item opens its session.
+- Fix session links doing nothing: a session resource is `copilotcli:/<sessionId>` (or `agent-host-copilotcli:/<sessionId>`) and carries **no authority**. The previous `…://local/<sessionId>` shape never resolved, so clicking a todo or session row revealed nothing. The command is now verified by the session tab it opens, and revealing an already open session counts as success.
+- Read the `title` column of the session todo table (falling back to the todo id when a row has no title) so the running list can show what each todo actually is.
+- Keep each pane's scroll position when the dashboard refreshes in place.
+- Fix the collapsed height chain (`flex-basis` was the full content height) that let lanes and the ledger spill out of their boxes; the board and the two stacked panes now fill the viewport and scroll internally.
+- Document where the project todo counts come from (sources, merge rule, status buckets, blocked-dependency relaxation).
+
 ## 0.2.0 - 2026-12-01
 
 - Watch the Copilot session-state and team-memory folders and refresh the board about 1–2 s after a session writes its transcript, todo database or run record; the 300 s timer is now only a fallback.

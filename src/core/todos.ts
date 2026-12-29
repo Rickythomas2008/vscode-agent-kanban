@@ -13,7 +13,7 @@ function normalizeStatus(status: unknown): string {
     .replace(/[\s-]+/g, '_');
 }
 
-function isDoneStatus(status: unknown): boolean {
+export function isDoneStatus(status: unknown): boolean {
   const normalized = normalizeStatus(status);
   return normalized === 'done' || normalized === 'completed' || normalized === 'complete';
 }
@@ -31,11 +31,17 @@ export function countsFromStatuses(statuses: string[]): TodoCounts {
   return counts;
 }
 
-type TodoRow = { id: unknown; status: unknown };
+type TodoRow = { id: unknown; status: unknown; title?: unknown };
 type TodoDependency = { todo_id: unknown; depends_on: unknown };
 
 /** One todo row after dependency relaxation, identified by its stable session todo id. */
-export type TodoEntry = { id: string; status: string };
+export type TodoEntry = { id: string; status: string; title?: string };
+
+function rowTitle(row: TodoRow): string | undefined {
+  if (row.title === undefined || row.title === null) return undefined;
+  const title = String(row.title).trim();
+  return title || undefined;
+}
 
 function effectiveEntries(rows: TodoRow[], dependencies: TodoDependency[]): TodoEntry[] {
   const statusById = new Map(rows.map((row) => [String(row.id), normalizeStatus(row.status)]));
@@ -47,6 +53,7 @@ function effectiveEntries(rows: TodoRow[], dependencies: TodoDependency[]): Todo
 
   return rows.map((row) => {
     const status = normalizeStatus(row.status);
+    const title = rowTitle(row);
     const blockers = dependenciesByTodo.get(String(row.id)) ?? [];
     if (
       status === 'blocked' &&
@@ -56,9 +63,9 @@ function effectiveEntries(rows: TodoRow[], dependencies: TodoDependency[]): Todo
         return dependencyStatus !== undefined && isDoneStatus(dependencyStatus);
       })
     ) {
-      return { id: String(row.id), status: 'pending' };
+      return { id: String(row.id), status: 'pending', title };
     }
-    return { id: String(row.id), status };
+    return { id: String(row.id), status, title };
   });
 }
 
@@ -80,14 +87,15 @@ try{
   const d=new DatabaseSync(process.argv[1],{readOnly:true});
   const has=n=>d.prepare("select 1 from sqlite_master where type='table' and name='"+n+"'").all().length>0;
   if(!has('todos')){d.close();process.stdout.write('[]')}else{
-    const r=d.prepare('select id,status from todos').all();
+    const hasTitle=d.prepare('pragma table_info(todos)').all().some(c=>String(c.name).toLowerCase()==='title');
+    const r=d.prepare(hasTitle?'select id,status,title from todos':'select id,status from todos').all();
     const q=has('todo_deps')?d.prepare('select todo_id,depends_on from todo_deps').all():[];
     const s=new Map(r.map(x=>[String(x.id),String(x.status).toLowerCase().replace(/[\s-]+/g,'_')]));
     const m=new Map();
     for(const x of q){const k=String(x.todo_id);m.set(k,[...(m.get(k)||[]),String(x.depends_on)])}
     const done=v=>['done','completed','complete'].includes(v);
     const out=r.map(x=>{const v=s.get(String(x.id));const b=m.get(String(x.id))||[];
-      return [String(x.id),v==='blocked'&&b.length&&b.every(k=>s.has(k)&&done(s.get(k)))?'pending':v]});
+      return [String(x.id),v==='blocked'&&b.length&&b.every(k=>s.has(k)&&done(s.get(k)))?'pending':v,x.title==null?null:String(x.title)]});
     d.close();process.stdout.write(JSON.stringify(out))
   }
 }catch(e){process.stderr.write(String((e&&e.message)||e));process.exit(3)}`;
@@ -103,7 +111,11 @@ function parseEntries(parsed: unknown): TodoEntry[] | undefined {
   if (!Array.isArray(parsed)) return undefined;
   return parsed
     .filter((item): item is unknown[] => Array.isArray(item) && item.length >= 2)
-    .map((item) => ({ id: String(item[0]), status: normalizeStatus(item[1]) }));
+    .map((item) => ({
+      id: String(item[0]),
+      status: normalizeStatus(item[1]),
+      title: item[2] === undefined || item[2] === null ? undefined : String(item[2]),
+    }));
 }
 
 /**
@@ -163,7 +175,11 @@ function readTodoEntriesUncached(dbPath: string): TodoEntry[] | undefined {
       const hasTodos =
         db.prepare("select 1 from sqlite_master where type = 'table' and name = 'todos'").all().length > 0;
       if (!hasTodos) return [];
-      const rows = db.prepare('select id, status from todos').all() as TodoRow[];
+      const columns = db.prepare("pragma table_info('todos')").all() as Array<{ name?: unknown }>;
+      const hasTitle = columns.some((column) => String(column.name ?? '').toLowerCase() === 'title');
+      const rows = db
+        .prepare(hasTitle ? 'select id, status, title from todos' : 'select id, status from todos')
+        .all() as TodoRow[];
       const hasDependencies =
         db.prepare("select 1 from sqlite_master where type = 'table' and name = 'todo_deps'").all().length > 0;
       const dependencies = hasDependencies

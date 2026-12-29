@@ -33,6 +33,19 @@ export type CurrentWork = {
   attached: boolean;
 };
 
+/** One open todo of a session that is running right now, listed beside the closeout ledger. */
+export type LiveTodo = {
+  projectKey: string;
+  projectName: string;
+  projectRoot: string;
+  sessionId: string;
+  sessionTitle: string;
+  todoId: string;
+  title: string;
+  /** Normalized session todo status: `pending`, `in_progress` or `blocked`. */
+  status: string;
+};
+
 export type RunRecord = {
   agent: string;
   task: string;
@@ -71,6 +84,120 @@ export type ProjectInfo = {
   runs: RunRecord[];
 };
 
+export type TeamTicket = {
+  id: string;
+  title: string;
+  lifecycle: string;
+  phase: string;
+  executor?: string;
+  createdAt: string;
+  updatedAt: string;
+  reportState?: string;
+  humanAction?: string;
+  dependencies: string[];
+};
+
+export type TeamSlot = {
+  slot: number;
+  ticket: string;
+  executor: string;
+  state: string;
+};
+
+export type TeamPending = {
+  ticket: string;
+  title: string;
+  humanAction: string;
+  createdAt: string;
+};
+
+export type TeamSession = {
+  id: string;
+  title: string;
+  project?: string;
+  root: string;
+  updatedAt: string;
+  /** A running host still holds the session (`inuse.<pid>.lock`); otherwise detected by recent activity. */
+  attached: boolean;
+};
+
+export type TeamAgentRow = {
+  agent: string;
+  name: string;
+  /** `orchestrator` (router) or `subagent` (worker), from the agent catalog when available. */
+  kind: string;
+  domains: string[];
+  skills: string[];
+  status: string;
+  open: number;
+  blocked: number;
+  failed: number;
+  review: number;
+  totalRuns: number;
+  recent: RunRecord[];
+};
+
+export type TeamGroup = {
+  id: string;
+  title: string;
+  description: string;
+  domains: string[];
+  agents: TeamAgentRow[];
+  counts: {
+    agents: number;
+    open: number;
+    review: number;
+    blocked: number;
+    failed: number;
+    runs: number;
+  };
+};
+
+export type TeamAssets = {
+  l0: number;
+  l1: number;
+  l2: number;
+  skills: number;
+  tools: number;
+  runs: number;
+  registry: number;
+  registryByType: Record<string, number>;
+};
+
+export type TeamSnapshot = {
+  available: boolean;
+  dbPath: string;
+  generatedAt: string;
+  tickets: TeamTicket[];
+  counts: Record<string, number>;
+  slots: { regular: number; reserved: number; busy: TeamSlot[]; free: number[] };
+  pending: TeamPending[];
+  agents: TeamAgentRow[];
+  /** Sessions running right now (host lock held, or activity inside the running window). */
+  runningSessions: TeamSession[];
+  groups: TeamGroup[];
+  assets: TeamAssets;
+  recentRuns: RunRecord[];
+  graph?: {
+    nodes: number;
+    edges: number;
+    atoms: number;
+    runs: number;
+    tools: number;
+    supersedes: number;
+    conflict: number;
+    derivedFrom: number;
+  };
+  registryAssets?: number;
+  metrics: {
+    finishedTickets: number;
+    interruptionsPerFinishedTask: number | null;
+    sampleSufficient: boolean;
+    minSample: number;
+  };
+  warnings: string[];
+};
+
 export type Snapshot = {
   generatedAt: string;
   sessionStateRoot: string;
@@ -78,6 +205,9 @@ export type Snapshot = {
   projectRoots: string[];
   projects: ProjectInfo[];
   recentRuns: RunRecord[];
+  /** Open todos read from sessions that are running now, newest session first within a project. */
+  liveTodos: LiveTodo[];
+  team?: TeamSnapshot;
   warnings: string[];
 };
 

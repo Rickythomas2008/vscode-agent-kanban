@@ -1,11 +1,36 @@
-import { ProjectInfo, SessionRef, Snapshot } from './types';
+import * as fs from 'fs';
+import * as path from 'path';
+import { TaskBoard, TaskFeedbackEntry } from './core/taskBoard';
+import { TASK_BOARD_CSS, renderTaskBoardView } from './taskBoardView';
+import { LiveTodo, ProjectInfo, SessionRef, Snapshot, TeamAgentRow, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from './types';
 
 export type RenderOptions = {
   nonce: string;
   cspSource: string;
+  board?: TaskBoard;
+  feedback?: TaskFeedbackEntry[];
 };
 
 const WIP_LIMIT = 3;
+
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value === undefined ? null : value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+let cachedClientScript: string | undefined;
+
+function readClientScript(): string {
+  if (cachedClientScript !== undefined) return cachedClientScript;
+  try {
+    cachedClientScript = fs.readFileSync(path.join(__dirname, '..', 'media', 'dashboard-client.js'), 'utf8');
+  } catch {
+    cachedClientScript = '';
+  }
+  return cachedClientScript;
+}
 
 type LaneId = 'pending' | 'in-progress' | 'blocked' | 'done' | 'untracked';
 
@@ -178,7 +203,13 @@ function renderProject(project: ProjectInfo): string {
     ${renderTodoBlock(project)}
     <div class="foot">会话 ${project.sessions.length}${
       project.runningSessions > 0 ? ` · 运行中 ${project.runningSessions}` : ''
-    } · 最近活动 ${relativeTime(project.lastActivity)}</div>
+    } · 最近活动 ${relativeTime(project.lastActivity)}
+      <button type="button" class="link task-add" data-action="add-project-task" data-name="${escapeHtml(
+        project.name,
+      )}" data-root="${escapeHtml(project.root)}" data-session="${escapeHtml(
+        project.current?.title ?? '',
+      )}" title="在任务看板「待办池」创建任务卡">＋ 加入任务看板</button>
+    </div>
     ${renderSessions(project, 4)}
     ${runs}
   </article>`;
@@ -199,6 +230,42 @@ function renderRunsList(snapshot: Snapshot): string {
     )
     .join('');
   return `<div class="runs">${rows}</div>`;
+}
+
+function liveTodoLabel(status: string): string {
+  if (status === 'in_progress' || status === 'doing' || status === 'active') return '进行中';
+  if (status === 'blocked') return '阻塞';
+  return '待办';
+}
+
+function liveTodoClass(status: string): string {
+  if (status === 'in_progress' || status === 'doing' || status === 'active') return 'progress';
+  if (status === 'blocked') return 'blocked';
+  return 'pending';
+}
+
+/** Open todos of sessions that are running right now; clicking one opens that session. */
+function renderLiveTodos(todos: LiveTodo[]): string {
+  if (todos.length === 0) {
+    return '<div class="empty muted">暂无进行中会话的待办</div>';
+  }
+  const rows = todos
+    .map(
+      (todo) => `<button type="button" class="live-todo"
+        data-action="open-session"
+        data-id="${escapeHtml(todo.sessionId)}"
+        data-root="${escapeHtml(todo.projectRoot)}"
+        data-title="${escapeHtml(todo.sessionTitle)}"
+        title="点击打开该会话&#10;${escapeHtml(todo.title)}&#10;${escapeHtml(todo.projectName)} · ${escapeHtml(
+          todo.sessionTitle,
+        )}">
+        <span class="pill ${liveTodoClass(todo.status)}">${liveTodoLabel(todo.status)}</span>
+        <span class="live-todo-title">${escapeHtml(todo.title)}</span>
+        <span class="live-todo-meta">${escapeHtml(todo.projectName)}</span>
+      </button>`,
+    )
+    .join('');
+  return `<div class="live-todos">${rows}</div>`;
 }
 
 function renderLane(lane: { id: LaneId; title: string }, projects: ProjectInfo[]): string {
@@ -231,7 +298,261 @@ function renderBoard(snapshot: Snapshot): string {
   </div>`;
 }
 
+const TEAM_PHASES: Array<{ id: string; title: string }> = [
+  { id: 'human/delivery-failed', title: '投递失败' },
+  { id: 'human/awaiting-answer', title: '待回答' },
+  { id: 'human/awaiting-review', title: '待审阅' },
+  { id: 'human/blocked-or-failed', title: '受阻/失败' },
+  { id: 'working/queued', title: '排队' },
+  { id: 'idle', title: '空闲' },
+  { id: 'working', title: '工作中' },
+  { id: 'ended', title: '已结束' },
+];
+
+const TEAM_PHASE_TITLES = new Map(TEAM_PHASES.map((phase) => [phase.id, phase.title]));
+
+const TEAM_BANDS: Array<{ id: string; title: string; phases: string[] }> = [
+  { id: 'human', title: '人工待决', phases: ['human/delivery-failed', 'human/awaiting-answer', 'human/awaiting-review', 'human/blocked-or-failed'] },
+  { id: 'active', title: '执行中', phases: ['working/queued', 'idle', 'working'] },
+  { id: 'ended', title: '已结束', phases: ['ended'] },
+];
+
+function renderTeamTicket(ticket: TeamTicket): string {
+  const deps = ticket.dependencies.length ? `<span class="muted">依赖 ${escapeHtml(ticket.dependencies.join(', '))}</span>` : '';
+  return `<article class="team-item" data-ticket="${escapeHtml(ticket.id)}">
+    <div class="team-item-title">${escapeHtml(ticket.title)}</div>
+    <div class="team-item-meta"><span class="muted">${escapeHtml(ticket.id)}</span>${ticket.executor ? ` · ${escapeHtml(ticket.executor)}` : ''}</div>
+    ${ticket.humanAction ? `<div class="team-human">待决：${escapeHtml(ticket.humanAction)}</div>` : ''}
+    ${deps}
+  </article>`;
+}
+
+function renderTeamSession(session: TeamSession): string {
+  return `<button type="button" class="team-item team-session" data-session="${escapeHtml(session.id)}"
+    data-action="open-session" data-id="${escapeHtml(session.id)}" data-root="${escapeHtml(session.root)}" data-title="${escapeHtml(session.title)}"
+    title="点击打开该会话&#10;${escapeHtml(session.id)}&#10;${escapeHtml(session.root)}">
+    <span class="team-session-title"><span class="dot"></span>${escapeHtml(session.title || `会话 ${session.id.slice(0, 8)}`)}</span>
+    <span class="team-item-meta"><span class="muted">${escapeHtml(session.project || session.root)}</span>${session.attached ? ' · 已附着运行中' : ' · 近期活动'} · ${escapeHtml(relativeTime(session.updatedAt))}</span>
+  </button>`;
+}
+
+function renderTeamKpi(value: string, label: string, note: string): string {
+  return `<div class="team-kpi">
+    <div class="kpi-value">${escapeHtml(value)}</div>
+    <div class="kpi-label">${escapeHtml(label)}</div>
+    <div class="kpi-note">${escapeHtml(note)}</div>
+  </div>`;
+}
+
+function renderTeamAgent(agent: TeamAgentRow): string {
+  const kind = agent.kind === 'orchestrator' ? 'router' : 'worker';
+  const domains = agent.domains.length ? agent.domains.join(', ') : '未登记';
+  const skills = agent.skills.length
+    ? `${agent.skills.slice(0, 3).join(', ')}${agent.skills.length > 3 ? ` +${agent.skills.length - 3}` : ''}`
+    : '无';
+  return `<div class="team-agent" data-agent="${escapeHtml(agent.agent)}">
+    <div class="team-agent-head">
+      <strong>${escapeHtml(agent.name || agent.agent)}</strong>
+      <span class="muted">${escapeHtml(agent.agent)}</span>
+      <span class="badge kind-${kind}">${kind}</span>
+    </div>
+    <div class="team-agent-meta muted" title="domains: ${escapeHtml(agent.domains.join(', '))} · skills: ${escapeHtml(agent.skills.join(', '))}">${escapeHtml(domains)} · 技能 ${escapeHtml(skills)}</div>
+    <div class="team-agent-stats">
+      <span class="chip open">open ${agent.open}</span>
+      <span class="chip review">待审阅 ${agent.review}</span>
+      <span class="chip blocked">受阻 ${agent.blocked}</span>
+      <span class="chip failed">失败 ${agent.failed}</span>
+      <span class="muted">收工 ${agent.totalRuns}</span>
+    </div>
+  </div>`;
+}
+
+function renderTeam(team: TeamSnapshot | undefined): string {
+  if (!team) {
+    return `<section id="team-view" class="team-view" hidden><div class="empty">暂无团队数据。</div></section>`;
+  }
+  const warningHtml = team.warnings.length
+    ? `<ul class="team-warnings">${team.warnings.map((w) => `<li>${escapeHtml(w)}</li>`).join('')}</ul>`
+    : '';
+
+  const runningSessions = team.runningSessions ?? [];
+  const bandCounts = new Map<string, number>();
+  const bands = TEAM_BANDS.map((band) => {
+    const lanes = band.phases
+      .map((phaseId) => {
+        const tickets = team.tickets.filter((ticket) => ticket.phase === phaseId);
+        const sessions = phaseId === 'working' ? runningSessions : [];
+        const items = `${sessions.map(renderTeamSession).join('')}${tickets.map(renderTeamTicket).join('')}`;
+        const count = tickets.length + sessions.length;
+        const sessionNote = sessions.length ? `<span class="team-lane-note">含 ${sessions.length} 个运行中会话</span>` : '';
+        return `<div class="team-lane" data-phase="${escapeHtml(phaseId)}">
+          <h4 class="team-lane-title">${escapeHtml(TEAM_PHASE_TITLES.get(phaseId) ?? phaseId)}<span class="column-count">${count}</span>${sessionNote}</h4>
+          <div class="team-lane-body">${items || '<div class="lane-empty">—</div>'}</div>
+        </div>`;
+      })
+      .join('');
+    const count =
+      band.phases.reduce((n, phaseId) => n + team.tickets.filter((ticket) => ticket.phase === phaseId).length, 0) +
+      (band.phases.includes('working') ? runningSessions.length : 0);
+    bandCounts.set(band.id, count);
+    return `<div class="team-band" data-band="${band.id}">
+      <h3 class="team-band-title">${escapeHtml(band.title)}<span class="column-count">${count}</span></h3>
+      <div class="team-band-lanes">${lanes}</div>
+    </div>`;
+  }).join('');
+
+  const memberCount = team.groups.reduce((n, group) => n + group.agents.length, 0);
+  const metric = team.metrics.interruptionsPerFinishedTask === null
+    ? `样本不足（${team.metrics.finishedTickets}/${team.metrics.minSample}）`
+    : `${(team.metrics.interruptionsPerFinishedTask * 100).toFixed(1)}%（${team.metrics.finishedTickets} 张结束工单）`;
+
+  const overview = [
+    renderTeamKpi(
+      String(team.tickets.length),
+      '工单总数',
+      `人工待决 ${bandCounts.get('human') ?? 0} · 执行中 ${bandCounts.get('active') ?? 0} · 已结束 ${bandCounts.get('ended') ?? 0}`,
+    ),
+    renderTeamKpi(
+      String(runningSessions.length),
+      '运行中会话',
+      `host lock 或近期活动（${team.slots.busy.length} 个槽位占用）`,
+    ),
+    renderTeamKpi(
+      `${team.slots.regular - team.slots.free.length}/${team.slots.regular}`,
+      '常规槽位占用',
+      `另有 ${team.slots.reserved} 保留槽（人工跟进） · 活跃占用 ${team.slots.busy.length}`,
+    ),
+    renderTeamKpi(
+      String(team.pending.length),
+      '待决 human_action',
+      team.pending.length ? '需要人才能解除阻塞' : '当前无待人工决定',
+    ),
+    renderTeamKpi(
+      `${team.groups.length} 组 / ${memberCount} 人`,
+      '团队编制',
+      '按 domain / 主职分组，含零活动成员',
+    ),
+    renderTeamKpi(
+      team.metrics.interruptionsPerFinishedTask === null ? '样本不足' : `${(team.metrics.interruptionsPerFinishedTask * 100).toFixed(1)}%`,
+      '干预率',
+      metric,
+    ),
+  ].join('');
+
+  const slotByNumber = new Map<number, TeamSlot>();
+  for (const row of team.slots.busy) if (!slotByNumber.has(row.slot)) slotByNumber.set(row.slot, row);
+  const slotChips: string[] = [];
+  for (let slot = 1; slot <= team.slots.regular; slot += 1) {
+    const row = slotByNumber.get(slot);
+    slotChips.push(
+      row
+        ? `<div class="slot-chip busy"><span class="slot-no">槽 ${slot}</span><span class="slot-state">${escapeHtml(row.state)}</span>
+            <div class="slot-ticket">${escapeHtml(row.ticket)}</div><div class="slot-exec muted">${escapeHtml(row.executor)}</div></div>`
+        : `<div class="slot-chip free"><span class="slot-no">槽 ${slot}</span><span class="muted">空闲</span></div>`,
+    );
+  }
+  const extraBusy = team.slots.busy.filter((row) => row.slot < 1 || row.slot > team.slots.regular);
+  slotChips.push(`<div class="slot-chip reserved"><span class="slot-no">保留槽</span><span class="muted">人工跟进 / 状态查询</span>${extraBusy
+    .map((row) => `<div class="slot-ticket">${escapeHtml(row.ticket)} · ${escapeHtml(row.executor)} · ${escapeHtml(row.state)}</div>`)
+    .join('')}</div>`);
+
+  const pendingRows = team.pending
+    .map((row) => `<li><strong>${escapeHtml(row.title)}</strong> — ${escapeHtml(row.humanAction)} <span class="muted">(${escapeHtml(row.ticket)})</span></li>`)
+    .join('');
+
+  const groupCards = team.groups
+    .map((group) => {
+      const counts = group.counts;
+      return `<article class="team-group" data-group="${escapeHtml(group.id)}">
+        <div class="team-group-title">${escapeHtml(group.title)}<span class="column-count">${counts.agents} 人</span></div>
+        <div class="team-group-desc muted">${escapeHtml(group.description)}</div>
+        <div class="team-group-meta">
+          ${group.domains.map((domain) => `<span class="badge domain">${escapeHtml(domain)}</span>`).join('')}
+          <span class="muted">open ${counts.open} · 待审阅 ${counts.review} · 受阻 ${counts.blocked} · 失败 ${counts.failed} · 收工 ${counts.runs}</span>
+        </div>
+        <div class="team-group-agents">${group.agents.map(renderTeamAgent).join('') || '<div class="empty">无成员</div>'}</div>
+      </article>`;
+    })
+    .join('') || '<div class="empty">尚未发现团队成员（需要 memory/agents/&lt;slug&gt;/profile.md 或收工记录）。</div>';
+
+  const assets = team.assets;
+  const registryTypes = Object.entries(assets.registryByType)
+    .sort((a, b) => b[1] - a[1])
+    .map(([type, count]) => `${type} ${count}`)
+    .join(' · ');
+  const assetTiles = [
+    renderTeamKpi(String(assets.l0), 'L0 摘要', 'append-only 收工回流'),
+    renderTeamKpi(String(assets.l1), 'L1 原子', '带来源与生命周期'),
+    renderTeamKpi(String(assets.l2), 'L2 场景', '域知识条目'),
+    renderTeamKpi(String(assets.skills), '技能引用', '团队编制内使用'),
+    renderTeamKpi(String(assets.tools), '工具卡', '可复用工具记录'),
+    renderTeamKpi(String(assets.runs), '收工运行', 'run.json 记录'),
+    renderTeamKpi(String(assets.registry), '资产登记', registryTypes || 'registry.md 无类型行'),
+    renderTeamKpi(
+      team.graph ? `${team.graph.nodes}/${team.graph.edges}` : '—',
+      '图谱节点/边',
+      team.graph
+        ? `L1 ${team.graph.atoms} · runs ${team.graph.runs} · tools ${team.graph.tools} · derived_from ${team.graph.derivedFrom} · supersedes ${team.graph.supersedes} · conflict ${team.graph.conflict}`
+        : '未找到 graph.json',
+    ),
+  ].join('');
+
+  const recentRuns = (team.recentRuns ?? []).slice(0, 20);
+  const recentHtml = recentRuns.length
+    ? recentRuns
+        .map((run) => `<div class="run-line">
+          <span class="run-time muted">${escapeHtml((run.closedAt || '').slice(0, 10))}</span>
+          <span class="run-agent">${escapeHtml(run.agent)}</span>
+          <span class="run-task">${escapeHtml(run.task)}</span>
+          <span class="badge ${outcomeClass(run.outcome)}">${escapeHtml(run.outcome || '—')}</span>
+        </div>`)
+        .join('')
+    : '<div class="empty">暂无收工记录。</div>';
+
+  return `<section id="team-view" class="team-view" hidden>
+    <div class="team-head">
+      <div class="title">团队视图 · 工单 / 团队分组 / 调度控制 / 记忆资产</div>
+      <div class="meta">${team.available ? `工单 ${team.tickets.length} 张` : '工单库不可用'} · 运行中会话 ${runningSessions.length} 个 · ${team.groups.length} 组 ${memberCount} 人 · 槽位可用 ${team.slots.free.length}/${team.slots.regular}（+${team.slots.reserved} 保留） · 待决 ${team.pending.length} · 干预率 ${metric}</div>
+      ${warningHtml}
+    </div>
+    <section class="team-zone" data-zone="overview">
+      <h2 class="team-zone-title">1 · 团队概览 <span class="team-zone-note">KPI（样本不足报 null）</span></h2>
+      <div class="team-kpis">${overview}</div>
+    </section>
+    <section class="team-zone" data-zone="tickets">
+      <h2 class="team-zone-title">2 · 工单流转 <span class="team-zone-note">人工待决 → 执行中 → 已结束</span></h2>
+      ${bands}
+    </section>
+    <section class="team-zone" data-zone="teams">
+      <h2 class="team-zone-title">3 · 团队分组 <span class="team-zone-note">${team.groups.length} 组 · ${memberCount} 人 · 按 domain / 主职</span></h2>
+      <div class="team-groups">${groupCards}</div>
+    </section>
+    <section class="team-zone" data-zone="control">
+      <h2 class="team-zone-title">4 · 调度控制 <span class="team-zone-note">槽位占用与人工待决</span></h2>
+      <div class="team-bottom">
+        <div class="team-pane">
+          <h3 class="team-subtitle">槽位占用（${team.slots.regular} 常规 + ${team.slots.reserved} 保留）</h3>
+          <div class="slot-grid">${slotChips.join('')}</div>
+        </div>
+        <div class="team-pane">
+          <h3 class="team-subtitle">待决 human_action<span class="column-count">${team.pending.length}</span></h3>
+          ${pendingRows ? `<ul class="team-list">${pendingRows}</ul>` : '<div class="empty">无待决问题。</div>'}
+        </div>
+      </div>
+    </section>
+    <section class="team-zone" data-zone="assets">
+      <h2 class="team-zone-title">5 · 记忆资产与关系 <span class="team-zone-note">L0–L3 · 技能 · 图谱 · 登记</span></h2>
+      <div class="team-kpis">${assetTiles}</div>
+    </section>
+    <section class="team-zone" data-zone="runs">
+      <h2 class="team-zone-title">6 · 最近收工 <span class="team-zone-note">最近 ${recentRuns.length} 条（共 ${assets.runs} 条）</span></h2>
+      <div class="team-recent">${recentHtml}</div>
+    </section>
+  </section>`;
+}
+
 function renderLayout(snapshot: Snapshot): string {
+  const liveTodos = snapshot.liveTodos ?? [];
   return `
     <div class="layout">
       <section class="column column-progress" aria-labelledby="column-progress">
@@ -239,11 +560,19 @@ function renderLayout(snapshot: Snapshot): string {
         <main id="board-container">${renderBoard(snapshot)}</main>
         ${renderWarnings(snapshot)}
       </section>
-      <section class="column column-runs" aria-labelledby="column-runs">
-        <h2 class="column-title" id="column-runs">最近收工台账<span class="column-count">${snapshot.recentRuns.length}</span></h2>
-        ${renderRunsList(snapshot)}
+      <section class="column column-runs">
+        <div class="runs-split">
+          <div class="runs-pane" role="region" aria-labelledby="column-live-todos">
+            <h2 class="column-title" id="column-live-todos">进行中会话待办<span class="column-count">${liveTodos.length}</span></h2>
+            <div class="pane-body">${renderLiveTodos(liveTodos)}</div>
+          </div>
+          <div class="runs-pane" role="region" aria-labelledby="column-runs">
+            <h2 class="column-title" id="column-runs">最近收工台账<span class="column-count">${snapshot.recentRuns.length}</span></h2>
+            <div class="pane-body">${renderRunsList(snapshot)}</div>
+          </div>
+        </div>
       </section>
-    </div>`;
+    </div>${renderTeam(snapshot.team)}`;
 }
 
 function renderWarnings(snapshot: Snapshot): string {
@@ -296,7 +625,9 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
     background: var(--vscode-sideBar-background, transparent);
   }
   header { flex: 0 0 auto; padding-bottom: 8px; background: var(--vscode-sideBar-background, var(--vscode-editor-background)); }
-  #content { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+  /* Zero flex-basis: with auto the basis is the full content height, so a long lane or todo
+     list shrinks the whole column to 0 and everything overflows instead of scrolling. */
+  #content { flex: 1 1 0; min-height: 0; display: flex; flex-direction: column; }
   .title { font-weight: 600; font-size: 1.05em; }
   .meta, .muted { color: var(--vscode-descriptionForeground); }
   .row { display: flex; gap: 6px; margin-top: 8px; }
@@ -355,14 +686,14 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
   .run-agent { flex: 0 0 auto; white-space: nowrap; }
   .run-time { flex: 0 0 auto; }
   .run-task { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #board-container { flex: 1 1 auto; min-height: 0; }
+  #board-container { flex: 1 1 0; min-height: 0; }
   .board-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; }
   .method-note { flex: 0 0 auto; padding: 0 0 6px; color: var(--vscode-descriptionForeground); font-size: .8em; }
-  .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 8px; min-height: 0; height: 100%; overflow: auto; align-items: stretch; }
+  .board { display: grid; grid-template-columns: repeat(5, minmax(220px, 1fr)); gap: 8px; flex: 1 1 0; min-height: 0; overflow: auto; align-items: stretch; }
   .lane { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: 6px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.28)); border-radius: 5px; background: var(--vscode-editor-background, transparent); }
   .lane-title { display: flex; flex: 0 0 auto; align-items: center; gap: 6px; margin: 0 0 6px; font-size: .85em; font-weight: 600; }
   .lane-count { color: var(--vscode-descriptionForeground); font-weight: 400; }
-  .lane-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  .lane-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .lane-empty { padding: 12px 4px; font-size: .85em; text-align: center; }
   .wip { margin-left: auto; color: var(--vscode-descriptionForeground); font-size: .78em; font-weight: 400; white-space: nowrap; }
   .wip.over-limit { color: var(--bad); font-weight: 600; }
@@ -370,7 +701,7 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
   .column-progress { display: flex; flex-direction: column; }
   .column-progress > .column-title { flex: 0 0 auto; }
   .layout {
-    flex: 1 1 auto;
+    flex: 1 1 0;
     min-height: 0;
     display: grid;
     grid-template-rows: minmax(0, 1.5fr) minmax(0, 1fr);
@@ -404,103 +735,128 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
     background: var(--vscode-sideBar-background, var(--vscode-editor-background));
   }
   .column-count { font-size: .95em; font-weight: 400; letter-spacing: 0; opacity: .8; }
+  .column-runs { display: flex; flex-direction: column; overflow: hidden; padding-bottom: 0; }
+  .runs-split { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); column-gap: 10px; flex: 1 1 0; min-height: 0; }
+  .runs-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+  .runs-pane + .runs-pane { padding-left: 10px; border-left: 1px dashed var(--vscode-widget-border, rgba(128,128,128,.28)); }
+  /* Two columns need room; the sidebar webview is too narrow for them, so fall back to rows there. */
+  @media (max-width: 720px) {
+    .runs-split { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+    .runs-pane + .runs-pane { padding-left: 0; padding-top: 4px; border-left: none; border-top: 1px dashed var(--vscode-widget-border, rgba(128,128,128,.28)); }
+  }
+  .pane-body { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 6px; }
+  .live-todos { display: flex; flex-direction: column; gap: 2px; }
+  .live-todo {
+    display: flex; align-items: baseline; gap: 6px; width: 100%;
+    padding: 3px 4px; border: none; border-radius: 3px; text-align: left; font: inherit; font-size: .88em;
+    color: var(--vscode-foreground); background: transparent; cursor: pointer;
+  }
+  .live-todo:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,.16)); }
+  .live-todo:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  .live-todo-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .live-todo-meta { flex: 0 0 auto; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--vscode-descriptionForeground); font-size: .92em; }
   .panel { margin-top: 14px; }
   .panel h2 { font-size: .9em; text-transform: uppercase; letter-spacing: .04em; color: var(--vscode-descriptionForeground); margin: 0 0 6px; }
   .panel.warn ul { margin: 0; padding-left: 18px; color: var(--warn); font-size: .85em; }
   .empty { padding: 16px 4px; color: var(--vscode-descriptionForeground); }
+  .team-view { flex: 1 1 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; padding-bottom: 8px; }
+  .team-view[hidden] { display: none; }
+  .team-head { flex: 0 0 auto; }
+  .team-meta { margin-top: 4px; font-size: .8em; color: var(--vscode-descriptionForeground); }
+  .team-warnings { margin: 4px 0 0; padding-left: 18px; color: var(--warn); font-size: .82em; }
+  .team-zone { flex: 0 0 auto; min-width: 0; padding: 7px 9px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.28)); border-radius: 6px; background: var(--vscode-editorWidget-background, transparent); }
+  .team-zone-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 0 0 6px; font-size: .86em; font-weight: 600; }
+  .team-zone-note, .team-subtitle { font-size: .82em; font-weight: 400; color: var(--vscode-descriptionForeground); }
+  .team-subtitle { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-weight: 600; }
+  .team-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px; }
+  .team-kpi { min-width: 0; padding: 5px 7px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.22)); border-radius: 5px; }
+  .kpi-value { font-size: 1.25em; font-weight: 600; line-height: 1.2; }
+  .kpi-label { font-size: .8em; color: var(--vscode-descriptionForeground); }
+  .kpi-note { margin-top: 2px; font-size: .76em; color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+  .team-band + .team-band { margin-top: 8px; }
+  .team-band-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: .82em; font-weight: 600; color: var(--vscode-descriptionForeground); }
+  .team-band-lanes { display: grid; grid-template-columns: repeat(4, minmax(150px, 1fr)); gap: 6px; }
+  .team-band[data-band="active"] .team-band-lanes { grid-template-columns: repeat(3, minmax(150px, 1fr)); }
+  .team-band[data-band="ended"] .team-band-lanes { grid-template-columns: minmax(0, 1fr); }
+  .team-lane { min-width: 0; min-height: 64px; padding: 5px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.28)); border-radius: 5px; background: var(--vscode-editor-background, transparent); }
+  .team-lane-title { display: flex; align-items: baseline; gap: 6px; margin: 0 0 4px; font-size: .8em; font-weight: 600; color: var(--vscode-descriptionForeground); }
+  .team-lane-body { display: flex; flex-direction: column; gap: 4px; }
+  .team-item { padding: 4px 5px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25)); border-radius: 4px; font-size: .82em; }
+  .team-item-title { font-weight: 600; overflow-wrap: anywhere; }
+  .team-item-meta { color: var(--vscode-descriptionForeground); font-size: .9em; }
+  .team-human { color: var(--warn); margin-top: 2px; }
+  .team-lane-note { margin-left: auto; font-size: .85em; font-weight: 400; color: var(--ok); }
+  .team-session { display: block; width: 100%; text-align: left; font: inherit; font-size: .82em; color: var(--vscode-foreground); background: transparent; cursor: pointer; }
+  .team-session:hover { background: var(--vscode-list-hoverBackground, rgba(128,128,128,.16)); }
+  .team-session:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
+  .team-session-title { display: flex; align-items: center; gap: 5px; font-weight: 600; overflow-wrap: anywhere; }
+  .team-session .dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+  .team-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px; align-items: start; }
+  .team-group { min-width: 0; padding: 6px 7px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.24)); border-radius: 5px; background: var(--vscode-editor-background, transparent); }
+  .team-group-title { display: flex; align-items: baseline; gap: 6px; font-size: .88em; font-weight: 600; }
+  .team-group-desc { margin-top: 2px; font-size: .78em; }
+  .team-group-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 4px 0 6px; font-size: .78em; }
+  .badge.domain, .badge.kind-router, .badge.kind-worker { font-size: .9em; }
+  .badge.domain { color: var(--accent); }
+  .badge.kind-router { color: var(--ok); }
+  .badge.kind-worker { color: var(--vscode-descriptionForeground); }
+  .team-group-agents { display: flex; flex-direction: column; gap: 4px; }
+  .team-agent { padding: 4px 5px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.22)); border-radius: 4px; font-size: .82em; }
+  .team-agent-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px; }
+  .team-agent-meta { margin-top: 1px; font-size: .85em; overflow-wrap: anywhere; }
+  .team-agent-stats { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; font-size: .85em; }
+  .chip.open { color: var(--accent); }
+  .chip.review { color: var(--warn); }
+  .chip.blocked, .chip.failed { color: var(--bad); }
+  .team-bottom { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .team-pane { min-width: 0; }
+  .slot-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+  .slot-chip { flex: 1 1 120px; min-width: 0; padding: 5px 7px; border: 1px solid var(--vscode-widget-border, rgba(128,128,128,.25)); border-radius: 5px; font-size: .82em; }
+  .slot-chip.busy { border-color: var(--accent); }
+  .slot-chip.free { color: var(--vscode-descriptionForeground); }
+  .slot-chip.reserved { border-style: dashed; }
+  .slot-no { font-weight: 600; margin-right: 5px; }
+  .slot-state { color: var(--warn); }
+  .slot-ticket { font-size: .92em; margin-top: 2px; overflow-wrap: anywhere; }
+  .slot-exec { font-size: .88em; }
+  .team-list { margin: 0; padding-left: 18px; font-size: .85em; }
+  .team-list li + li { margin-top: 3px; }
+  .team-recent { display: flex; flex-direction: column; gap: 1px; }
+  @media (max-width: 720px) {
+    .team-band-lanes, .team-band[data-band="active"] .team-band-lanes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .team-band[data-band="ended"] .team-band-lanes { grid-template-columns: minmax(0, 1fr); }
+    .team-bottom { grid-template-columns: minmax(0, 1fr); }
+  }
+  .task-add { margin-left: 4px; font-size: .92em; }
+${TASK_BOARD_CSS}
 </style>
 </head>
 <body>
 <header>
-  <div class="title">进度总览</div>
-  <div class="meta" id="meta">${escapeHtml(content.summary)}</div>
-  <div class="row">
-    <input id="filter" type="search" placeholder="筛选项目…" aria-label="筛选项目">
-    <button id="refresh" type="button">刷新</button>
+  <div class="header-top">
+    <div class="title">进度总览</div>
+    <nav class="view-tabs" role="tablist" aria-label="看板视图">
+      <button type="button" class="view-tab active" data-tab="progress" role="tab">项目进度</button>
+      <button type="button" class="view-tab" data-tab="tasks" role="tab">任务看板</button>
+    </nav>
   </div>
+  <div class="meta" id="meta">${escapeHtml(content.summary)}</div>
 </header>
-<div id="content">${content.body}</div>
+<div id="content">
+  <div id="view-progress">
+    <div class="row progress-tools">
+      <input id="filter" type="search" placeholder="筛选项目…" aria-label="筛选项目">
+      <button id="team-toggle" type="button" aria-pressed="false">团队</button>
+      <button id="refresh" type="button">刷新</button>
+    </div>
+    <div id="progress-body">${content.body}</div>
+  </div>
+  ${renderTaskBoardView()}
+</div>
 <script nonce="${options.nonce}">
-  const vscode = acquireVsCodeApi();
-  const refresh = document.getElementById('refresh');
-  if (refresh) refresh.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
-  const filter = document.getElementById('filter');
-
-  function applyFilter() {
-    const needle = filter ? filter.value.trim().toLowerCase() : '';
-    for (const card of document.querySelectorAll('.card')) {
-      card.hidden = Boolean(needle) && !(card.dataset.search || '').includes(needle);
-    }
-    for (const lane of document.querySelectorAll('.lane')) {
-      const visibleCount = lane.querySelectorAll('.card:not([hidden])').length;
-      const count = lane.querySelector('[data-lane-count]');
-      if (count) count.textContent = String(visibleCount);
-      const wip = lane.querySelector('[data-wip-count]');
-      if (wip) {
-        wip.textContent = String(visibleCount) + ' / ${WIP_LIMIT} WIP';
-        wip.classList.toggle('over-limit', visibleCount > ${WIP_LIMIT});
-        const board = lane.closest('.board');
-        if (board) board.dataset.wipOver = String(visibleCount > ${WIP_LIMIT});
-      }
-    }
-  }
-
-  // In-place refresh: replace the dashboard body and keep filter text and scroll offsets, so a
-  // background update never yanks the view away from where the user is reading.
-  window.addEventListener('message', (event) => {
-    const message = event.data;
-    if (!message || message.type !== 'snapshot') return;
-    const meta = document.getElementById('meta');
-    if (meta) meta.textContent = message.summary || '';
-    const board = document.querySelector('.board');
-    const boardScroll = board ? { left: board.scrollLeft, top: board.scrollTop } : undefined;
-    const laneScrolls = Array.from(document.querySelectorAll('.lane-body')).map((el) => el.scrollTop);
-    const columnScrolls = Array.from(document.querySelectorAll('.column')).map((el) => el.scrollTop);
-    const content = document.getElementById('content');
-    if (!content) return;
-    content.innerHTML = message.body || '';
-    const nextBoard = document.querySelector('.board');
-    if (nextBoard && boardScroll) {
-      nextBoard.scrollLeft = boardScroll.left;
-      nextBoard.scrollTop = boardScroll.top;
-    }
-    document.querySelectorAll('.lane-body').forEach((el, index) => {
-      if (laneScrolls[index] !== undefined) el.scrollTop = laneScrolls[index];
-    });
-    document.querySelectorAll('.column').forEach((el, index) => {
-      if (columnScrolls[index] !== undefined) el.scrollTop = columnScrolls[index];
-    });
-    applyFilter();
-  });
-
-  if (filter) {
-    filter.addEventListener('input', applyFilter);
-    filter.focus();
-  }
-  document.addEventListener('click', (event) => {
-    const target = event.target && event.target.closest ? event.target.closest('[data-action]') : null;
-    if (!target) return;
-    const action = target.dataset.action;
-    if (action === 'open-folder') {
-      event.preventDefault();
-      vscode.postMessage({ type: 'openFolder', path: target.dataset.path || '' });
-    } else if (action === 'open-session') {
-      event.preventDefault();
-      vscode.postMessage({
-        type: 'openSession',
-        sessionId: target.dataset.id || '',
-        root: target.dataset.root || '',
-        title: target.dataset.title || '',
-      });
-    }
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const target = event.target;
-    if (!target || target.dataset === undefined || target.dataset.action !== 'open-folder') return;
-    event.preventDefault();
-    vscode.postMessage({ type: 'openFolder', path: target.dataset.path || '' });
-  });
+const INITIAL_BOARD = ${scriptJson(options.board)};
+const INITIAL_FEEDBACK = ${scriptJson(options.feedback || [])};
+${readClientScript()}
 </script>
 </body>
 </html>`;

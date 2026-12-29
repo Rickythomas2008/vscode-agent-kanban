@@ -30,7 +30,9 @@ const snapshot = collectSnapshot({
 });
 
 const htmlTarget = argValue('html');
-if (htmlTarget) {
+if (process.argv.includes('--team')) {
+  process.stdout.write(JSON.stringify(snapshot.team, null, 2));
+} else if (htmlTarget) {
   fs.mkdirSync(path.dirname(path.resolve(htmlTarget)), { recursive: true });
   fs.writeFileSync(htmlTarget, renderHtml(snapshot, { nonce: 'cli-static', cspSource: "'self'" }), 'utf8');
   process.stdout.write(JSON.stringify({ html: path.resolve(htmlTarget), projects: snapshot.projects.length }, null, 2));

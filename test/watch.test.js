@@ -137,7 +137,12 @@ test('a running session is picked up by file watching without waiting for the ti
 
   const extension = require(path.join(root, 'out', 'extension.js'));
   const subscriptions = [];
-  extension.activate({ subscriptions, extensionUri: 'file:///extension', extension: { packageJSON: { version: '0.2.0' } } });
+  extension.activate({
+    subscriptions,
+    extensionUri: 'file:///extension',
+    globalStorageUri: { fsPath: path.join(base, 'storage') },
+    extension: { packageJSON: { version: '0.5.0' } },
+  });
   try {
     assert.ok(
       captured.outputLines.some((line) => line.includes('[watch] 监听')),

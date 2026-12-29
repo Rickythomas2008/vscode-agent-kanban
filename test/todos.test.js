@@ -11,11 +11,11 @@ function writeSessionDb(dbPath, statuses, dependencies = []) {
   const { DatabaseSync } = require('node:sqlite');
   const db = new DatabaseSync(dbPath);
   try {
-    db.exec('create table todos (id text primary key, status text); create table todo_deps (todo_id text, depends_on text)');
-    const insertTodo = db.prepare('insert into todos (id, status) values (?, ?)');
+    db.exec('create table todos (id text primary key, status text, title text); create table todo_deps (todo_id text, depends_on text)');
+    const insertTodo = db.prepare('insert into todos (id, status, title) values (?, ?, ?)');
     for (const [index, item] of statuses.entries()) {
       const todo = typeof item === 'string' ? { id: `todo-${index}`, status: item } : item;
-      insertTodo.run(todo.id, todo.status);
+      insertTodo.run(todo.id, todo.status, todo.title ?? null);
     }
     const insertDependency = db.prepare('insert into todo_deps (todo_id, depends_on) values (?, ?)');
     for (const [todoId, dependsOn] of dependencies) insertDependency.run(todoId, dependsOn);
@@ -202,6 +202,60 @@ test('an idle project keeps showing the todos of its last session', () => {
     assert.ok(project, 'project must be discovered');
     assert.strictEqual(project.todoSource, 'session.db');
     assert.deepStrictEqual(project.todos, { pending: 0, inProgress: 0, done: 1, blocked: 0, total: 1 });
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a running session exposes its open todo titles, work in progress first', () => {
+  const statuses = [
+    { id: 'write-docs', status: 'pending', title: '更新 README' },
+    { id: 'scan', status: 'in_progress', title: '扫描会话目录' },
+    { id: 'finished', status: 'done', title: '已完成的项' },
+    { id: 'waiting', status: 'blocked', title: '等待评审' },
+  ];
+  const { base, options } = fixture(statuses);
+  try {
+    const snapshot = collectSnapshot(options);
+    assert.deepStrictEqual(
+      snapshot.liveTodos.map((todo) => [todo.status, todo.title]),
+      [
+        ['in_progress', '扫描会话目录'],
+        ['blocked', '等待评审'],
+        ['pending', '更新 README'],
+      ],
+      'done todos are hidden and open ones are ordered in progress, blocked, pending',
+    );
+    const todo = snapshot.liveTodos[0];
+    assert.strictEqual(todo.projectName, 'project');
+    assert.strictEqual(todo.sessionId, '11111111-2222-3333-4444-555555555555');
+    assert.ok(todo.projectRoot.endsWith('project'));
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('sessions that stopped running no longer feed the running todo list', () => {
+  const { base, sessionDir, options } = fixture(
+    [{ id: 'open', status: 'pending', title: '还没做完' }],
+    [],
+    new Date(Date.now() - 72 * 3600 * 1000).toISOString(),
+  );
+  try {
+    backdateSession(sessionDir, 72);
+    const snapshot = collectSnapshot(options);
+    assert.deepStrictEqual(snapshot.liveTodos, [], 'a stale session is not "running now"');
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+
+test('a todo without a title falls back to its stable id', () => {
+  const { base, options } = fixture([{ id: 'no-title', status: 'pending' }]);
+  try {
+    const snapshot = collectSnapshot(options);
+    assert.strictEqual(snapshot.liveTodos.length, 1);
+    assert.strictEqual(snapshot.liveTodos[0].title, 'no-title');
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

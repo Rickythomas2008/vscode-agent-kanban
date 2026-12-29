@@ -1,16 +1,19 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { ProjectInfo, RunRecord, ScanOptions, SessionRef, Snapshot } from '../types';
+import { LiveTodo, ProjectInfo, RunRecord, ScanOptions, SessionRef, Snapshot, TeamSession } from '../types';
 import { defaultMemoryRoot, defaultSessionStateRoot, isScratchPath, normalizeKey } from './env';
 import { readGitInfo } from './git';
 import { scanRuns } from './runs';
 import { scanSessions } from './sessions';
-import { TodoEntry, mergeSessionTodos, readProjectTodos, readTodoEntries } from './todos';
+import { collectTeam } from './team';
+import { TodoEntry, isDoneStatus, mergeSessionTodos, readProjectTodos, readTodoEntries } from './todos';
 
 
 const PROJECT_MARKERS = ['.git', 'AGENTS.md', 'package.json', 'pyproject.toml', 'Cargo.toml', '.copilot'];
 /** Cap session databases read per project so a long project history does not slow every refresh. */
 const MAX_TODO_SESSIONS = 12;
+/** Cap the running-session todo list so a busy machine cannot flood the dashboard. */
+const MAX_LIVE_TODOS = 60;
 
 
 function isProjectDir(dir: string): boolean {
@@ -44,6 +47,20 @@ function discoverFromRoots(roots: string[], warnings: string[]): Array<{ root: s
   return found;
 }
 
+/** Session titles are the first prompt and can be long multi-line text; keep the list readable. */
+function sessionTitleText(session: SessionRef): string {
+  const raw = session.title.replace(/\s+/g, ' ').trim();
+  if (!raw) return `会话 ${session.id.slice(0, 8)}`;
+  return raw.length > 80 ? `${raw.slice(0, 80)}…` : raw;
+}
+
+/** Keep a running project's work-in-progress on top, then blocked, then untouched pending items. */
+function liveTodoRank(status: string): number {
+  if (status === 'in_progress' || status === 'doing' || status === 'active') return 0;
+  if (status === 'blocked') return 1;
+  return 2;
+}
+
 function matchRuns(projectName: string, runs: RunRecord[], limit: number): RunRecord[] {
   const needle = projectName.toLowerCase();
   if (needle.length < 3) return [];
@@ -68,6 +85,7 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
   warnings.push(...runScan.warnings);
 
   const projects = new Map<string, ProjectInfo>();
+  const liveTodosByProject = new Map<string, LiveTodo[]>();
 
   const ensureProject = (root: string, name: string): ProjectInfo => {
     const key = normalizeKey(root);
@@ -162,6 +180,41 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
       if (todoSource === 'session.db') project.todoSessions = contributingSessions;
     }
 
+    // The running-session panel lists todo text, not counts, so read the open todos of sessions
+    // that are live right now. `project.sessions` is newest first, so a resumed session's copy of
+    // the same todo id wins over the older one.
+    const liveSessions = project.sessions.filter((session) => session.live);
+    if (liveSessions.length > 0) {
+      const seen = new Set<string>();
+      const entries: LiveTodo[] = [];
+      for (const session of liveSessions) {
+        if (entries.length >= MAX_LIVE_TODOS) break;
+        const sessionEntries = readTodoEntries(path.join(session.dir, 'session.db'));
+        if (!sessionEntries) continue;
+        for (const entry of sessionEntries) {
+          if (entries.length >= MAX_LIVE_TODOS) break;
+          if (isDoneStatus(entry.status) || seen.has(entry.id)) continue;
+          seen.add(entry.id);
+          entries.push({
+            projectKey: project.key,
+            projectName: project.name,
+            projectRoot: project.root,
+            sessionId: session.id,
+            sessionTitle: sessionTitleText(session),
+            todoId: entry.id,
+            title: entry.title || entry.id,
+            status: entry.status,
+          });
+        }
+      }
+      if (entries.length > 0) {
+        liveTodosByProject.set(
+          project.key,
+          entries.sort((a, b) => liveTodoRank(a.status) - liveTodoRank(b.status)),
+        );
+      }
+    }
+
     project.runs = matchRuns(project.name, runScan.runs, 5);
 
     const candidates: number[] = [];
@@ -179,6 +232,21 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
     return a.name.localeCompare(b.name);
   });
 
+  const runningSessions: TeamSession[] = sessionScan.sessions
+    .filter((session) => session.live && !isScratchPath(session.cwd))
+    .map((session) => {
+      const root = session.gitRoot || session.cwd;
+      const project = projects.get(normalizeKey(root));
+      return {
+        id: session.id,
+        title: sessionTitleText(session),
+        project: project?.name || path.basename(root),
+        root,
+        updatedAt: session.updatedAt,
+        attached: Boolean(session.attached),
+      };
+    });
+
   return {
     generatedAt: new Date(now).toISOString(),
     sessionStateRoot,
@@ -186,6 +254,8 @@ export function collectSnapshot(options: ScanOptions): Snapshot {
     projectRoots: options.projectRoots,
     projects: sorted,
     recentRuns: runScan.runs.slice(0, 12),
+    liveTodos: sorted.flatMap((project) => liveTodosByProject.get(project.key) ?? []),
+    team: collectTeam(memoryRoot, runningSessions),
     warnings,
   };
 }
@@ -210,6 +280,16 @@ export function summarize(snapshot: Snapshot): Record<string, unknown> {
       runs: project.runs.length,
     })),
     recentRuns: snapshot.recentRuns.length,
+    liveTodos: snapshot.liveTodos.length,
+    team: snapshot.team
+      ? {
+          available: snapshot.team.available,
+          tickets: snapshot.team.tickets.length,
+          counts: snapshot.team.counts,
+          slotsFree: snapshot.team.slots.free.length,
+          pending: snapshot.team.pending.length,
+        }
+      : null,
     warnings: snapshot.warnings,
   };
 }

@@ -1,8 +1,8 @@
 {
   "name": "agent-progress-kanban",
-  "displayName": "Agent 项目进度看板",
-  "description": "在 VS Code 编辑器标签页查看多个项目的 Agent、待办、Git 与交付进度。",
-  "version": "0.2.0",
+  "displayName": "Agent 进度与团队任务看板",
+  "description": "在 VS Code 中查看多个项目的 Agent 进度、团队视图、待办、Git 与交付，并用团队任务看板管理任务卡片。",
+  "version": "0.5.0",
   "publisher": "zefeng",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "media/marketplace-icon.png",
@@ -21,7 +21,10 @@
     "agent",
     "copilot",
     "progress",
-    "tasks"
+    "tasks",
+    "task-board",
+    "trello",
+    "team"
   ],
   "engines": {
     "vscode": "^1.90.0"
@@ -47,7 +50,7 @@
       "activitybar": [
         {
           "id": "agentProgress",
-          "title": "项目进度看板",
+          "title": "Agent 看板",
           "icon": "media/icon.svg"
         }
       ]
@@ -69,7 +72,7 @@
       },
       {
         "command": "agentProgress.openPanel",
-        "title": "打开项目进度看板",
+        "title": "打开 Agent 进度与任务看板",
         "icon": "$(open-preview)"
       },
       {
@@ -96,7 +99,7 @@
       ]
     },
     "configuration": {
-      "title": "Agent 项目进度",
+      "title": "Agent 进度与任务看板",
       "properties": {
         "agentProgress.projectRoots": {
           "type": "array",
@@ -115,6 +118,16 @@
           "type": "string",
           "default": "",
           "description": "团队记忆目录（含 agents/*/runs/*/run.json），默认 %USERPROFILE%\\.copilot\\memory。"
+        },
+        "agentProgress.taskBoardFile": {
+          "type": "string",
+          "default": "",
+          "description": "团队任务看板 JSON 文件路径。留空时存到扩展全局存储目录下的 task-board.json；导入原 team-task-dashboard 的 board.json 可直接复用。"
+        },
+        "agentProgress.githubRepo": {
+          "type": "string",
+          "default": "",
+          "description": "GitHub Issues 同步仓库（owner/repo，需本机 gh CLI 已登录）。留空时禁用 Issues 同步。"
         },
         "agentProgress.sessionLimit": {
           "type": "number",
@@ -142,9 +155,9 @@
         },
         "agentProgress.progressCheckSeconds": {
           "type": "number",
-          "default": 300,
+          "default": 30,
           "minimum": 0,
-          "description": "兜底检查间隔（秒），0 表示关闭定时检查。默认 300 秒；有会话正在运行时改用 activeCheckSeconds，文件变化时还会立即刷新。"
+          "description": "兜底检查间隔（秒），0 表示关闭定时检查。默认 30 秒；有会话正在运行时改用 activeCheckSeconds，文件变化时还会立即刷新。"
         },
         "agentProgress.activeCheckSeconds": {
           "type": "number",
@@ -161,7 +174,7 @@
           "type": "number",
           "default": 5,
           "minimum": 0,
-          "deprecationMessage": "已由 agentProgress.progressCheckSeconds 取代（300 秒 = 5 分钟）。",
+          "deprecationMessage": "已由 agentProgress.progressCheckSeconds 取代（默认 30 秒）。",
           "description": "旧版自动刷新间隔（分钟）；仅当未设置 progressCheckSeconds 时生效。"
         }
       }
@@ -172,7 +185,7 @@
     "watch": "tsc -w -p ./",
     "cli": "node out/cli.js",
     "test": "npm run smoke",
-    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/todos.test.js test/render.test.js test/release.test.js test/extension.test.js test/watch.test.js",
+    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/chatSessions.test.js test/sessionOpen.test.js test/todos.test.js test/render.test.js test/team.test.js test/release.test.js test/extension.test.js test/watch.test.js test/taskBoard.test.js test/boardClient.test.js test/dashboard.test.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "devDependencies": {

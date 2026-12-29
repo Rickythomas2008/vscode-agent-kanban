@@ -28,8 +28,8 @@ test('Marketplace manifest has public metadata and local-neutral defaults', () =
   assert.strictEqual(manifest.contributes.configuration.properties['agentProgress.projectRoots'].default.length, 0);
   assert.strictEqual(
     manifest.contributes.configuration.properties['agentProgress.progressCheckSeconds'].default,
-    300,
-    'progress checks must default to every 300 seconds',
+    30,
+    'progress checks must default to every 30 seconds',
   );
   assert.ok(!JSON.stringify(manifest).includes('D:\\\\GitHub'));
   assert.strictEqual(manifest.icon, 'media/marketplace-icon.png');
