@@ -25,10 +25,52 @@ export type GhIssueDetail = {
   labels: string[];
 };
 
+/**
+ * Canonical `owner/repo` for `agentProgress.githubRepo`. Accepts the shapes people paste from
+ * GitHub (`https://github.com/owner/repo`, `owner/repo.git`, `git@github.com:owner/repo`) and
+ * returns undefined when the value is not a GitHub repository reference.
+ */
+export function normalizeGithubRepo(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  let raw = value.trim();
+  if (!raw) return undefined;
+  raw = raw
+    .replace(/^git@github\.com:/i, '')
+    .replace(/^(?:https?:\/\/)?(?:www\.)?github\.com\//i, '')
+    .replace(/\/+$/, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '');
+  const match = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/.exec(raw);
+  if (!match) return undefined;
+  if (match[1].includes('..') || match[2].includes('..')) return undefined;
+  return `${match[1]}/${match[2]}`;
+}
+
+function describeGhFailure(
+  error: { code?: string | number | null; killed?: boolean; message?: string },
+  stderr: string,
+  stdout: string,
+): string {
+  const code = error.code ?? '';
+  if (code === 'ENOENT') return '未找到 gh CLI：请安装 GitHub CLI（https://cli.github.com）并运行 gh auth login';
+  if (error.killed) return 'gh 调用超时：请检查网络或代理后重试';
+  const detail = String(stderr || stdout || error.message || error)
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 300);
+  if (/auth login|not logged in|authentication|no oauth/i.test(detail)) {
+    return `gh 未登录：请先运行 gh auth login（${detail}）`;
+  }
+  if (/could not resolve to a (repository|issue)|no such repository/i.test(detail)) {
+    return `仓库或 Issue 不存在 / 无权限（${detail}）`;
+  }
+  return detail || `gh 调用失败（${code || 'unknown'}）`;
+}
+
 function runGh(args: string[], timeoutMs: number): Promise<string> {
   return new Promise((resolve, reject) => {
     execFile('gh', args, { timeout: timeoutMs, windowsHide: true }, (error, stdout, stderr) => {
-      if (error) reject(new Error(String(stderr || error.message || error).trim().slice(0, 300)));
+      if (error) reject(new Error(describeGhFailure(error, String(stderr || ''), String(stdout || ''))));
       else resolve(String(stdout));
     });
   });

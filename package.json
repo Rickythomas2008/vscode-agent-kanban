@@ -2,7 +2,7 @@
   "name": "agent-progress-kanban",
   "displayName": "Agent 进度与团队任务看板",
   "description": "在 VS Code 中查看多个项目的 Agent 进度、团队视图、待办、Git 与交付，并用团队任务看板管理任务卡片。",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "publisher": "zefeng",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "media/marketplace-icon.png",
@@ -134,6 +134,35 @@
           "default": "",
           "description": "GitHub Issues 同步仓库（owner/repo，需本机 gh CLI 已登录）。留空时禁用 Issues 同步。"
         },
+        "agentProgress.scheduleAuto": {
+          "type": "boolean",
+          "default": true,
+          "description": "任务看板变更后自动按周容量把「待办池」卡片按首次录入时间（最老优先）排入「本周待办」；关闭后仅在点「排期本周」时排期。"
+        },
+        "agentProgress.scheduleAgentConcurrency": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "description": "每名团队成员（sub-agent）可同时执行的任务数上限。"
+        },
+        "agentProgress.scheduleTeamConcurrency": {
+          "type": "number",
+          "default": 4,
+          "minimum": 0,
+          "description": "整个团队可同时执行的任务数上限（默认 4 = 3 常规槽 + 1 保留槽）；0 表示按成员数 × 每成员上限计算。"
+        },
+        "agentProgress.scheduleDefaultTaskHours": {
+          "type": "number",
+          "default": 8,
+          "minimum": 0.1,
+          "description": "没有历史任务时长（领取 → 执行完成）可估算时的默认单任务耗时（小时）。"
+        },
+        "agentProgress.scheduleWeekHours": {
+          "type": "number",
+          "default": 168,
+          "minimum": 1,
+          "description": "周容量计算使用的每周可用工时，24×7 天 = 168 小时。"
+        },
         "agentProgress.sessionLimit": {
           "type": "number",
           "default": 300,
@@ -162,18 +191,18 @@
           "type": "number",
           "default": 30,
           "minimum": 0,
-          "description": "兜底检查间隔（秒），0 表示关闭定时检查。默认 30 秒；有会话正在运行时改用 activeCheckSeconds，文件变化时还会立即刷新。"
+          "description": "兜底检查间隔（秒），0 表示关闭定时检查。默认 30 秒；有会话正在运行时按 activeCheckSeconds 复查，文件变化时自动刷新（最快也是每 30 秒一次）。"
         },
         "agentProgress.activeCheckSeconds": {
           "type": "number",
-          "default": 20,
+          "default": 30,
           "minimum": 0,
-          "description": "有会话正在运行时，看板每隔多少秒自动复查一次（默认 20 秒）；0 表示只依赖文件变化和兜底检查。"
+          "description": "有会话正在运行时，看板每隔多少秒自动复查一次（默认 30 秒）；0 表示只依赖文件变化和兜底检查。"
         },
         "agentProgress.watchSessionFiles": {
           "type": "boolean",
           "default": true,
-          "description": "监听会话状态目录与团队记忆目录的文件变化，写入后约 1–2 秒自动刷新看板，不必等定时检查。"
+          "description": "监听会话状态目录与团队记忆目录，文件变化后自动刷新看板（最快每 30 秒一次）。"
         },
         "agentProgress.refreshIntervalMinutes": {
           "type": "number",
@@ -190,7 +219,7 @@
     "watch": "tsc -w -p ./",
     "cli": "node out/cli.js",
     "test": "npm run smoke",
-    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/chatSessions.test.js test/sessionOpen.test.js test/todos.test.js test/render.test.js test/team.test.js test/taskBoard.test.js test/taskBoardStore.test.js test/boardClient.test.js test/dashboard.test.js test/release.test.js test/extension.test.js test/watch.test.js",
+    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/chatSessions.test.js test/sessionOpen.test.js test/todos.test.js test/render.test.js test/team.test.js test/taskBoard.test.js test/taskBoardStore.test.js test/taskSchedule.test.js test/boardClient.test.js test/dashboard.test.js test/github.test.js test/release.test.js test/extension.test.js test/watch.test.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "devDependencies": {

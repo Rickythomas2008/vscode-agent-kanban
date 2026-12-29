@@ -15,9 +15,11 @@
   var state = {
     board: typeof INITIAL_BOARD !== 'undefined' ? INITIAL_BOARD : null,
     feedback: typeof INITIAL_FEEDBACK !== 'undefined' && Array.isArray(INITIAL_FEEDBACK) ? INITIAL_FEEDBACK : [],
+    schedule: typeof INITIAL_SCHEDULE !== 'undefined' ? INITIAL_SCHEDULE : null,
     ghData: null,
     ghState: 'all',
     ghRequested: false,
+    ghRepo: '',
     viewMode: 'board',
     calCursor: new Date(),
     activeCardId: null,
@@ -238,10 +240,64 @@
     return true;
   }
 
+  function enteredAt(card) {
+    var ts = Date.parse(card && card.createdAt);
+    return Number.isFinite(ts) ? ts : 0;
+  }
+
+  function isBacklogColumn(col) {
+    return Boolean(col) && (col.id === 'backlog' || /待办池|backlog/i.test(col.name || ''));
+  }
+
+  function isTodoColumn(col) {
+    return Boolean(col) && (col.id === 'todo' || /本周待办|to\s*do/i.test(col.name || ''));
+  }
+
+  /* 待办池 is a FIFO claim queue: oldest first-entry timestamp goes first. */
+  function orderedColumnCards(col) {
+    var cards = (col && col.cards) || [];
+    if (!isBacklogColumn(col)) return cards;
+    return cards.slice().sort(function (a, b) {
+      return enteredAt(a) - enteredAt(b) || String(a.id).localeCompare(String(b.id));
+    });
+  }
+
+  function scheduleUsed(plan) {
+    var used = (plan && plan.used) || {};
+    return (used.doneThisWeek || 0) + (used.review || 0) + (used.doing || 0) + (used.claimedTodo || 0);
+  }
+
+  function updateScheduleInfo() {
+    var chip = $('#t-schedule-info');
+    if (!chip) return;
+    var plan = state.schedule;
+    if (!plan) {
+      chip.textContent = '';
+      chip.title = '';
+      return;
+    }
+    var dur = plan.duration || {};
+    var used = plan.used || {};
+    chip.textContent = '周容量 ' + plan.weeklyCapacity +
+      ' · 并发 ' + plan.effectiveConcurrency +
+      ' · 平均 ' + dur.averageHours + 'h' +
+      ' · 本周待办空位 ' + plan.freeSlots +
+      ' · 待办池 ' + plan.backlogTotal;
+    chip.title = '周容量 = 有效并发 ' + plan.effectiveConcurrency + ' × ' + plan.weekHours + 'h ÷ 平均任务 ' +
+      dur.averageHours + 'h（' + (dur.source === 'history' ? '历史 ' + dur.samples + ' 条领取→完成时长均值' : '无历史，按默认估算') +
+      '）= ' + plan.weeklyCapacity + ' 项/周；已占用 ' + scheduleUsed(plan) +
+      '（本周完成 ' + (used.doneThisWeek || 0) + ' · 评审/验收 ' + (used.review || 0) +
+      ' · 进行中 ' + (used.doing || 0) + ' · 已领取 ' + (used.claimedTodo || 0) + '）；' +
+      '待办池按卡片首次录入时间排队，最老的先执行。';
+  }
+
   /* ------------------------------ task board: rendering ------------------------------ */
 
-  function cardInnerHtml(card) {
+  function cardInnerHtml(card, queuePos) {
     var meta = [];
+    if (queuePos) {
+      meta.push('<span class="t-chip t-queue" title="待办池领取队列：按首次录入时间排序，最老的先执行">队列 #' + queuePos + '</span>');
+    }
     var priority = card.priority || 'P2';
     meta.push('<span class="t-chip ' + esc(priority) + '">' + esc(priority) + '</span>');
     (card.labels || []).forEach(function (label) {
@@ -298,11 +354,12 @@
       columnEl.className = 't-column';
       columnEl.dataset.columnId = col.id;
 
-      var shown = col.cards.filter(matchTask);
+      var ordered = orderedColumnCards(col);
+      var shown = ordered.filter(matchTask);
       var head = document.createElement('header');
       head.className = 't-column-head';
       head.innerHTML = '<h2 class="t-column-name" title="双击重命名">' + esc(col.name) + '</h2>' +
-        '<span class="t-count">' + shown.length + (shown.length !== col.cards.length ? '/' + col.cards.length : '') + '</span>' +
+        '<span class="t-count">' + shown.length + (shown.length !== ordered.length ? '/' + ordered.length : '') + '</span>' +
         '<button class="t-col-del" type="button" title="删除列（仅空列）">×</button>';
       head.querySelector('.t-column-name').addEventListener('dblclick', function () {
         startColumnRename(col, head.querySelector('.t-column-name'));
@@ -312,11 +369,13 @@
       var cardsWrap = document.createElement('div');
       cardsWrap.className = 't-cards';
       shown.forEach(function (card) {
+        var queuePos = isBacklogColumn(col) ? ordered.indexOf(card) + 1 : 0;
         var cardEl = document.createElement('article');
         cardEl.className = 't-card';
         cardEl.draggable = true;
         cardEl.dataset.cardId = card.id;
-        cardEl.innerHTML = cardInnerHtml(card);
+        if (card.createdAt) cardEl.title = '首次录入：' + fmtTime(card.createdAt);
+        cardEl.innerHTML = cardInnerHtml(card, queuePos);
         cardEl.addEventListener('click', function () {
           if (Date.now() - state.dragJustEnded < 200) return;
           openCardModal(card);
@@ -352,7 +411,7 @@
     table.innerHTML = '<thead><tr><th>列</th><th>标题</th><th>优先级</th><th>负责人</th><th>截止</th><th>标签</th></tr></thead>';
     var tbody = document.createElement('tbody');
     state.board.columns.forEach(function (col) {
-      col.cards.filter(matchTask).forEach(function (card) {
+      orderedColumnCards(col).filter(matchTask).forEach(function (card) {
         var tr = document.createElement('tr');
         var due = card.due ? '<span class="t-chip t-due ' + dueClass(card.due) + '">' + esc(card.due) + '</span>' : '—';
         tr.innerHTML = '<td class="t-cell-col">' + esc(col.name) + '</td>' +
@@ -441,6 +500,16 @@
 
   function requestIssues(refresh) {
     post({ type: 'ghIssues', state: 'all', limit: 200, refresh: Boolean(refresh) });
+  }
+
+  function updateGhStatus() {
+    var chip = $('#t-sync-status');
+    if (!chip) return;
+    chip.textContent = state.ghRepo ? ('仓库 ' + state.ghRepo) : 'GitHub 未配置';
+    chip.className = 't-sync ' + (state.ghRepo ? 't-ok' : 't-bad');
+    chip.title = state.ghRepo
+      ? ('同步 Issues / 推送 Issue 使用仓库 ' + state.ghRepo)
+      : '在设置中填写 agentProgress.githubRepo（owner/repo）后可用';
   }
 
   function issueVisible(issue) {
@@ -1116,10 +1185,15 @@
     var syncIssues = $('#t-sync-issues');
     if (syncIssues) {
       syncIssues.addEventListener('click', function () {
-        askConfirm('从 GitHub 导入 open issues 到看板？（已导入的自动跳过）').then(function (ok) {
+        var repoLabel = state.ghRepo ? ('（仓库 ' + state.ghRepo + '）') : '（未配置 agentProgress.githubRepo）';
+        askConfirm('从 GitHub' + repoLabel + '导入 open issues 到看板？（已导入的自动跳过）').then(function (ok) {
           if (ok) post({ type: 'ghSync' });
         });
       });
+    }
+    var scheduleRun = $('#t-schedule-run');
+    if (scheduleRun) {
+      scheduleRun.addEventListener('click', function () { post({ type: 'boardSchedule' }); });
     }
     var alertChip = $('#t-alert-chip');
     if (alertChip) {
@@ -1238,12 +1312,30 @@
     } else if (message.type === 'taskBoard') {
       state.board = message.board || state.board;
       if (Array.isArray(message.feedback)) state.feedback = message.feedback;
+      if (message.schedule) state.schedule = message.schedule;
+      if (typeof message.ghRepo === 'string' && message.ghRepo !== state.ghRepo) {
+        state.ghRepo = message.ghRepo;
+        state.ghData = null;
+        state.ghRequested = false;
+      }
+      updateGhStatus();
+      updateScheduleInfo();
       renderRoster();
       renderTaskView();
       updateAlerts();
       updateFeedbackChip();
       var modal = cardModal();
       if (modal && modal.open && state.activeCardId) renderThread(state.activeCardId);
+    } else if (message.type === 'ghConfig') {
+      var nextGithubRepo = typeof message.repo === 'string' ? message.repo : '';
+      var githubRepoChanged = nextGithubRepo !== state.ghRepo;
+      state.ghRepo = nextGithubRepo;
+      updateGhStatus();
+      if (githubRepoChanged || message.reload) {
+        state.ghData = null;
+        state.ghRequested = false;
+        if (state.viewMode === 'issues') renderTaskView();
+      }
     } else if (message.type === 'ghIssues') {
       state.ghData = message.data;
       if (state.viewMode === 'issues') renderTaskView();
@@ -1265,8 +1357,9 @@
       filter.addEventListener('input', applyProgressFilter);
       filter.focus();
     }
-    var refresh = $('#refresh');
-    if (refresh) refresh.addEventListener('click', function () { post({ type: 'refresh' }); });
+    $$('#refresh, #t-refresh').forEach(function (button) {
+      button.addEventListener('click', function () { post({ type: 'refresh' }); });
+    });
     var teamToggle = $('#team-toggle');
     if (teamToggle) {
       teamToggle.addEventListener('click', function () {
@@ -1321,6 +1414,8 @@
     renderTaskView();
     updateAlerts();
     updateFeedbackChip();
+    updateGhStatus();
+    updateScheduleInfo();
     renderPresetSelect();
     applyTeamView();
     applyProgressFilter();

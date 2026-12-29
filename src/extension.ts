@@ -11,9 +11,11 @@ import {
   ghListIssues,
   issueCardDescription,
   issueCardTitle,
+  normalizeGithubRepo,
 } from './core/github';
 import { collectSnapshot } from './core/scan';
 import { resolveTaskBoardLocation } from './core/taskBoard';
+import { TaskScheduleOptions } from './core/taskSchedule';
 import { TaskBoardStore, TaskCard, TaskPatch, dueBuckets } from './core/taskBoardStore';
 import {
   CLI_SESSION_SCHEME,
@@ -29,10 +31,10 @@ import { Snapshot } from './types';
 
 /** No catalog means no owner hint; every lookup then falls back to the session folder id. */
 const EMPTY_INDEX: AgentHostIndex = { owners: new Map(), registered: new Set(), source: 'none' };
+/** Automatic refreshes (timer, running re-check, file watch) never run closer together than this. */
+const MIN_AUTO_REFRESH_MS = 30000;
 /** Quiet period after a watched file change before scanning. */
 const WATCH_DEBOUNCE_MS = 1200;
-/** A busy session rewrites its transcript constantly; keep scans at least this far apart. */
-const WATCH_MIN_INTERVAL_MS = 5000;
 
 type WebviewMessage = {
   type?: string;
@@ -152,6 +154,7 @@ class Dashboard implements vscode.WebviewViewProvider {
       this.render();
       this.maybeNotifyDue();
       this.scheduleActiveCheck();
+      if (reason === 'webview') this.postToast('已刷新', 'success');
     } finally {
       this.checking = false;
     }
@@ -176,7 +179,7 @@ class Dashboard implements vscode.WebviewViewProvider {
 
   activeCheckSeconds(): number {
     const config = vscode.workspace.getConfiguration('agentProgress');
-    return config.get<number>('activeCheckSeconds', 20);
+    return config.get<number>('activeCheckSeconds', MIN_AUTO_REFRESH_MS / 1000);
   }
 
   /** Interval between progress checks: `progressCheckSeconds` (default 30 s), 0 disables it. */
@@ -194,7 +197,7 @@ class Dashboard implements vscode.WebviewViewProvider {
     const minutes = explicit('refreshIntervalMinutes');
     if (typeof minutes === 'number') return minutes > 0 ? minutes * 60000 : 0;
 
-    return 30000;
+    return MIN_AUTO_REFRESH_MS;
   }
 
   schedule(): void {
@@ -214,8 +217,8 @@ class Dashboard implements vscode.WebviewViewProvider {
   }
 
   /**
-   * Watch the session-state and memory roots so a working session refreshes the board within a couple
-   * of seconds of writing its transcript or todos, instead of waiting for the next timer tick.
+   * Watch the session-state and memory roots so a working session refreshes the board without waiting
+   * for the next timer tick. Scans stay at least `MIN_AUTO_REFRESH_MS` apart.
    */
   private startWatching(): void {
     this.stopWatching();
@@ -262,7 +265,7 @@ class Dashboard implements vscode.WebviewViewProvider {
   private onWatchedChange(): void {
     if (this.disposed || this.watchDebounce) return;
     const elapsed = Date.now() - this.lastCheckAt;
-    const delay = Math.max(WATCH_DEBOUNCE_MS, WATCH_MIN_INTERVAL_MS - elapsed);
+    const delay = Math.max(WATCH_DEBOUNCE_MS, MIN_AUTO_REFRESH_MS - elapsed);
     this.watchDebounce = setTimeout(() => {
       this.watchDebounce = undefined;
       void this.refresh('watch');
@@ -293,7 +296,7 @@ class Dashboard implements vscode.WebviewViewProvider {
     const seconds = Math.round(this.checkIntervalMs() / 1000);
     const parts = [`打开 Agent 进度与任务看板`, `上次检查 ${stamp}`];
     if (running > 0) parts.push(`${running} 个会话正在运行`);
-    if (this.watchers.length > 0) parts.push('会话文件变化后自动刷新');
+    if (this.watchers.length > 0) parts.push(`文件变化后自动刷新（最快每 ${MIN_AUTO_REFRESH_MS / 1000} 秒）`);
     parts.push(seconds > 0 ? `兜底检查每 ${seconds} 秒` : '兜底检查已关闭');
     this.status.tooltip = parts.join(' · ');
   }
@@ -379,6 +382,8 @@ class Dashboard implements vscode.WebviewViewProvider {
   private handleMessage(message: WebviewMessage): void {
     switch (message?.type) {
       case 'refresh':
+        // 项目进度 and 任务看板 share one page, so the refresh button also re-pushes the task board.
+        this.postBoard();
         void this.refresh('webview');
         break;
       case 'openFolder':
@@ -439,6 +444,9 @@ class Dashboard implements vscode.WebviewViewProvider {
       case 'boardExport':
         void this.exportBoardFile();
         break;
+      case 'boardSchedule':
+        this.runSchedule();
+        break;
       case 'ghIssues':
         void this.listGithubIssues(message);
         break;
@@ -480,16 +488,69 @@ class Dashboard implements vscode.WebviewViewProvider {
     }
   }
 
+  private scheduleOptions(): TaskScheduleOptions {
+    const config = vscode.workspace.getConfiguration('agentProgress');
+    return {
+      agentConcurrency: config.get<number>('scheduleAgentConcurrency', 1),
+      teamConcurrency: config.get<number>('scheduleTeamConcurrency', 4),
+      defaultTaskHours: config.get<number>('scheduleDefaultTaskHours', 8),
+      weekHours: config.get<number>('scheduleWeekHours', 168),
+    };
+  }
+
+  /** Apply the 待办池 → 本周待办 classification when automatic scheduling is enabled. */
+  private autoSchedule(): void {
+    const config = vscode.workspace.getConfiguration('agentProgress');
+    if (!config.get<boolean>('scheduleAuto', true)) return;
+    try {
+      const result = this.tasks.scheduleWeek(this.scheduleOptions());
+      if (result.changed) {
+        this.output.appendLine(
+          `[schedule] 周容量 ${result.plan.weeklyCapacity} · 排入本周 ${result.movedIn.length} · 退回待办池 ${result.movedOut.length}`,
+        );
+      }
+    } catch (error) {
+      this.output.appendLine(`[schedule] 排期失败：${(error as Error).message}`);
+    }
+  }
+
   private postBoard(): void {
+    this.autoSchedule();
     this.postToWebviews({
       type: 'taskBoard',
       board: this.tasks.snapshot(),
       feedback: this.tasks.feedback(50).entries,
+      ghRepo: this.currentGithubRepo(),
+      schedule: this.tasks.planWeek(this.scheduleOptions()),
     });
+  }
+
+  /** Push the resolved GitHub repo so the webview can show which repo sync / push will use. */
+  reloadGithubRepo(): void {
+    const resolved = this.resolveGithubRepo();
+    if ('error' in resolved) this.ghLog(`config: ${resolved.error}`);
+    else this.ghLog(`config: agentProgress.githubRepo -> ${resolved.repo}`);
+    this.postToWebviews({ type: 'ghConfig', repo: 'repo' in resolved ? resolved.repo : '', reload: true });
+    this.postBoard();
   }
 
   private postToast(message: string, level: 'info' | 'error' | 'success' = 'info'): void {
     this.postToWebviews({ type: 'toast', message, level });
+  }
+
+  private runSchedule(): void {
+    try {
+      const result = this.tasks.scheduleWeek(this.scheduleOptions());
+      this.postBoard();
+      this.maybeNotifyDue();
+      const plan = result.plan;
+      this.postToast(
+        `排期完成：周容量 ${plan.weeklyCapacity} · 排入本周 ${result.movedIn.length} · 退回待办池 ${result.movedOut.length}`,
+        'success',
+      );
+    } catch (error) {
+      this.postToast(`排期失败：${(error as Error).message}`, 'error');
+    }
   }
 
   private runBoardOp(action: () => unknown): void {
@@ -584,8 +645,40 @@ class Dashboard implements vscode.WebviewViewProvider {
     }
   }
 
-  private githubRepo(): string {
-    return (vscode.workspace.getConfiguration('agentProgress').get<string>('githubRepo', '') || '').trim();
+  private ghLog(message: string): void {
+    this.output.appendLine(`[gh] ${message}`);
+  }
+
+  /**
+   * Resolve `agentProgress.githubRepo` into a canonical `owner/repo`. Never throws: a mis-typed
+   * setting (array / number / object in settings.json) used to raise outside the callers' try
+   * blocks and surface as an unhandled rejection, leaving the Sync button silently dead.
+   */
+  private resolveGithubRepo(): { repo: string } | { error: string } {
+    let raw: unknown;
+    try {
+      raw = vscode.workspace.getConfiguration('agentProgress').get<unknown>('githubRepo', '');
+    } catch (error) {
+      return { error: `读取 agentProgress.githubRepo 失败：${(error as Error).message}` };
+    }
+    if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) {
+      return { error: '未配置 agentProgress.githubRepo：请在设置中填写 owner/repo 后重试' };
+    }
+    if (typeof raw !== 'string') {
+      const kind = Array.isArray(raw) ? 'array' : typeof raw;
+      return { error: `agentProgress.githubRepo 配置无效：应为 owner/repo 字符串（当前是 ${kind}）` };
+    }
+    const repo = normalizeGithubRepo(raw);
+    if (!repo) {
+      return { error: `agentProgress.githubRepo 格式无效：「${raw.trim()}」应为 owner/repo（如 Rickythomas2008/vscode-agent-kanban）` };
+    }
+    return { repo };
+  }
+
+  /** Resolved repo for UI hints; '' when unset or invalid. */
+  private currentGithubRepo(): string {
+    const resolved = this.resolveGithubRepo();
+    return 'repo' in resolved ? resolved.repo : '';
   }
 
   private async openExternalUrl(url: string): Promise<void> {
@@ -594,18 +687,23 @@ class Dashboard implements vscode.WebviewViewProvider {
   }
 
   private async listGithubIssues(message: WebviewMessage): Promise<void> {
-    const repo = this.githubRepo();
-    if (!repo) {
-      this.postToWebviews({ type: 'ghError', error: '未配置 agentProgress.githubRepo' });
+    const resolved = this.resolveGithubRepo();
+    if ('error' in resolved) {
+      this.ghLog(`ghIssues blocked: ${resolved.error}`);
+      this.postToWebviews({ type: 'ghError', error: resolved.error });
       return;
     }
+    const repo = resolved.repo;
     const state: 'open' | 'closed' | 'all' =
       message.state === 'open' || message.state === 'closed' ? message.state : 'all';
     const limit = Math.max(1, Math.min(300, Number(message.limit) || 200));
+    this.ghLog(`list repo=${repo} state=${state} limit=${limit}`);
     try {
       const result = await ghListIssues(repo, state, limit);
+      this.ghLog(`list ok repo=${repo} issues=${result.issues.length} open=${result.stats.open} closed=${result.stats.closed}`);
       this.postToWebviews({ type: 'ghIssues', data: { repo, ...result } });
     } catch (error) {
+      this.ghLog(`list failed repo=${repo}: ${(error as Error).message}`);
       this.postToWebviews({ type: 'ghError', error: (error as Error).message });
     }
   }
@@ -619,11 +717,14 @@ class Dashboard implements vscode.WebviewViewProvider {
   }
 
   private async syncGithubIssues(): Promise<void> {
-    const repo = this.githubRepo();
-    if (!repo) {
-      this.postToast('未配置 agentProgress.githubRepo', 'error');
+    const resolved = this.resolveGithubRepo();
+    if ('error' in resolved) {
+      this.ghLog(`sync blocked: ${resolved.error}`);
+      this.postToast(`同步失败：${resolved.error}`, 'error');
       return;
     }
+    const repo = resolved.repo;
+    this.ghLog(`sync start repo=${repo} state=open`);
     try {
       const { issues } = await ghListIssues(repo, 'open', 100);
       const existing = new Set(
@@ -654,18 +755,23 @@ class Dashboard implements vscode.WebviewViewProvider {
       }
       this.postBoard();
       this.maybeNotifyDue();
+      this.ghLog(`sync ok repo=${repo} imported=${imported} skipped=${skipped} total=${issues.length}`);
+      this.postToWebviews({ type: 'ghConfig', repo, reload: true });
       this.postToast(`同步完成：新增 ${imported} / 跳过 ${skipped}（共 ${issues.length}，仓库 ${repo}）`, 'success');
     } catch (error) {
+      this.ghLog(`sync failed repo=${repo}: ${(error as Error).message}`);
       this.postToast(`同步失败：${(error as Error).message}`, 'error');
     }
   }
 
   private async importGithubIssue(number: number): Promise<void> {
-    const repo = this.githubRepo();
-    if (!repo) {
-      this.postToast('未配置 agentProgress.githubRepo', 'error');
+    const resolved = this.resolveGithubRepo();
+    if ('error' in resolved) {
+      this.ghLog(`import blocked: ${resolved.error}`);
+      this.postToast(`导入失败：${resolved.error}`, 'error');
       return;
     }
+    const repo = resolved.repo;
     if (!Number.isFinite(number) || number <= 0) {
       this.postToast('无效的 Issue 编号', 'error');
       return;
@@ -677,6 +783,7 @@ class Dashboard implements vscode.WebviewViewProvider {
       this.postToast(`该 issue 已在看板上（#${number}）`, 'error');
       return;
     }
+    this.ghLog(`import start repo=${repo} issue=#${number}`);
     try {
       const detail = await ghIssueDetail(repo, number);
       const card = this.tasks.createTask({
@@ -689,8 +796,10 @@ class Dashboard implements vscode.WebviewViewProvider {
       });
       this.postBoard();
       this.maybeNotifyDue();
-      this.postToast(`已导入 #${detail.number}（卡片 ${card.id}）`, 'success');
+      this.ghLog(`import ok repo=${repo} issue=#${detail.number} card=${card.id}`);
+      this.postToast(`已导入 #${detail.number}（${repo}，卡片 ${card.id}）`, 'success');
     } catch (error) {
+      this.ghLog(`import failed repo=${repo} issue=#${number}: ${(error as Error).message}`);
       this.postToast(`导入失败：${(error as Error).message}`, 'error');
     }
   }
@@ -704,11 +813,13 @@ class Dashboard implements vscode.WebviewViewProvider {
   }
 
   private async pushCardToGithub(cardId: string): Promise<void> {
-    const repo = this.githubRepo();
-    if (!repo) {
-      this.postToast('未配置 agentProgress.githubRepo', 'error');
+    const resolved = this.resolveGithubRepo();
+    if ('error' in resolved) {
+      this.ghLog(`push blocked: ${resolved.error}`);
+      this.postToast(`推送失败：${resolved.error}`, 'error');
       return;
     }
+    const repo = resolved.repo;
     const card = this.findCard(cardId);
     if (!card) {
       this.postToast('卡片不存在', 'error');
@@ -724,16 +835,21 @@ class Dashboard implements vscode.WebviewViewProvider {
       .trim();
     try {
       if (card.gh) {
+        this.ghLog(`push edit repo=${repo} issue=#${card.gh} card=${card.id}`);
         await ghEditIssue(repo, card.gh, card.title, body);
+        this.ghLog(`push edit ok repo=${repo} issue=#${card.gh}`);
         this.postToast(`已更新 Issue #${card.gh}（${repo}）`, 'success');
       } else {
+        this.ghLog(`push create repo=${repo} card=${card.id}`);
         const number = await ghCreateIssue(repo, card.title, body);
         const labels = Array.from(new Set([...(card.labels || []), 'gh']));
         this.tasks.updateTask(card.id, { labels, gh: number });
         this.postBoard();
+        this.ghLog(`push create ok repo=${repo} issue=#${number}`);
         this.postToast(`已创建 Issue #${number}（${repo}）`, 'success');
       }
     } catch (error) {
+      this.ghLog(`push failed repo=${repo} card=${card.id}: ${(error as Error).message}`);
       this.postToast(`推送失败：${(error as Error).message}`, 'error');
     }
   }
@@ -905,11 +1021,13 @@ class Dashboard implements vscode.WebviewViewProvider {
 
   private html(webview: vscode.Webview): string {
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    this.autoSchedule();
     return renderHtml(this.snapshot, {
       nonce,
       cspSource: webview.cspSource,
       board: this.tasks.snapshot(),
       feedback: this.tasks.feedback(50).entries,
+      schedule: this.tasks.planWeek(this.scheduleOptions()),
     });
   }
 
@@ -995,6 +1113,9 @@ export function activate(context: vscode.ExtensionContext): void {
       if (event.affectsConfiguration('agentProgress')) {
         if (event.affectsConfiguration('agentProgress.taskBoardFile')) {
           dashboard.reloadTaskBoard(createTaskStore(context));
+        }
+        if (event.affectsConfiguration('agentProgress.githubRepo')) {
+          dashboard.reloadGithubRepo();
         }
         dashboard.schedule();
         void dashboard.refresh('config');

@@ -210,6 +210,11 @@ test('extension opens dashboard in an editor tab on activation', async () => {
     30000,
     'progress checks must default to one every 30 seconds',
   );
+  assert.strictEqual(
+    captured.provider.provider.activeCheckSeconds(),
+    30,
+    'running re-checks must default to one every 30 seconds',
+  );
   assert.ok(
     captured.outputLines.some((line) => line.includes('[timer] 每 30 秒')),
     'the progress timer must be scheduled and logged',
@@ -221,6 +226,7 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.ok(webview.html.includes('项目进度'), 'dashboard html must render');
   assert.ok(webview.html.includes('Content-Security-Policy'));
   assert.ok(webview.html.includes('id="refresh"'), 'editor dashboard refresh button must render');
+  assert.ok(webview.html.includes('id="t-refresh"'), 'task board refresh button must render');
   assert.ok(webview.html.includes('data-action="open-folder"'), 'project folder links must exist');
   assert.ok(
     captured.statusBarItems[0].tooltip.includes('兜底检查每 30 秒'),
@@ -275,6 +281,12 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.ok(
     typeof pushed[0].body === 'string' && pushed[0].body.includes('data-lane='),
     'the pushed update must carry the board body so scroll position and filter survive',
+  );
+  const pushedBoard = captured.messages.slice(messagesBefore).filter((message) => message.type === 'taskBoard');
+  assert.ok(pushedBoard.length > 0, 'refreshing must also re-push the task board for the 任务看板 tab');
+  assert.ok(
+    captured.messages.slice(messagesBefore).some((message) => message.type === 'toast' && message.message === '已刷新'),
+    'a manual refresh must confirm with a toast'
   );
   assert.ok(typeof pushed[0].summary === 'string' && pushed[0].summary.includes('个项目'), 'the push must carry the header summary');
 
