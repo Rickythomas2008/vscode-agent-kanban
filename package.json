@@ -1,8 +1,8 @@
 {
   "name": "agent-progress-kanban",
-  "displayName": "Agent 项目进度看板",
-  "description": "在 VS Code 编辑器标签页查看多个项目的 Agent、待办、Git 与交付进度。",
-  "version": "0.5.1",
+  "displayName": "Agent 进度与团队任务看板",
+  "description": "在 VS Code 中查看多个项目的 Agent 进度、团队视图、待办、Git 与交付，并用团队任务看板管理任务卡片。",
+  "version": "0.6.0",
   "publisher": "zefeng",
   "license": "SEE LICENSE IN LICENSE",
   "icon": "media/marketplace-icon.png",
@@ -21,7 +21,10 @@
     "agent",
     "copilot",
     "progress",
-    "tasks"
+    "tasks",
+    "task-board",
+    "trello",
+    "team"
   ],
   "engines": {
     "vscode": "^1.90.0"
@@ -47,7 +50,7 @@
       "activitybar": [
         {
           "id": "agentProgress",
-          "title": "项目进度看板",
+          "title": "Agent 看板",
           "icon": "media/icon.svg"
         }
       ]
@@ -69,7 +72,7 @@
       },
       {
         "command": "agentProgress.openPanel",
-        "title": "打开项目进度看板",
+        "title": "打开 Agent 进度与任务看板",
         "icon": "$(open-preview)"
       },
       {
@@ -96,7 +99,7 @@
       ]
     },
     "configuration": {
-      "title": "Agent 项目进度",
+      "title": "Agent 进度与任务看板",
       "properties": {
         "agentProgress.projectRoots": {
           "type": "array",
@@ -120,6 +123,16 @@
           "type": "string",
           "default": "",
           "description": "Team Task Dashboard（team-task-dashboard）仓库目录、其 data 目录或 board.json 路径。留空时自动尝试环境变量 TTD_BOARD_PATH / TTD_DATA_DIR、项目根旁、同盘 repos/GitHub 目录与用户目录 repos/projects 下的 team-task-dashboard。只读读取，用于团队视图的任务看板分区。"
+        },
+        "agentProgress.taskBoardFile": {
+          "type": "string",
+          "default": "",
+          "description": "任务看板标签页的 JSON 文件路径。留空时存到扩展全局存储目录下的 task-board.json；导入原 team-task-dashboard 的 board.json 可直接复用。"
+        },
+        "agentProgress.githubRepo": {
+          "type": "string",
+          "default": "",
+          "description": "GitHub Issues 同步仓库（owner/repo，需本机 gh CLI 已登录）。留空时禁用 Issues 同步。"
         },
         "agentProgress.sessionLimit": {
           "type": "number",
@@ -177,7 +190,7 @@
     "watch": "tsc -w -p ./",
     "cli": "node out/cli.js",
     "test": "npm run smoke",
-    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/chatSessions.test.js test/sessionOpen.test.js test/todos.test.js test/render.test.js test/team.test.js test/taskBoard.test.js test/release.test.js test/extension.test.js test/watch.test.js",
+    "smoke": "npm run compile && node --test --test-force-exit test/scan.test.js test/sessionUri.test.js test/sessions.test.js test/chatSessions.test.js test/sessionOpen.test.js test/todos.test.js test/render.test.js test/team.test.js test/taskBoard.test.js test/taskBoardStore.test.js test/boardClient.test.js test/dashboard.test.js test/release.test.js test/extension.test.js test/watch.test.js",
     "package": "npx @vscode/vsce package --allow-missing-repository"
   },
   "devDependencies": {

@@ -1,11 +1,36 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { TaskBoard, TaskFeedbackEntry } from './core/taskBoardStore';
+import { TASK_BOARD_CSS, renderTaskBoardView } from './taskBoardView';
 import { LiveTodo, ProjectInfo, SessionRef, Snapshot, TaskBoardCard, TaskBoardSnapshot, TeamAgentRow, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from './types';
 
 export type RenderOptions = {
   nonce: string;
   cspSource: string;
+  board?: TaskBoard;
+  feedback?: TaskFeedbackEntry[];
 };
 
 const WIP_LIMIT = 3;
+
+function scriptJson(value: unknown): string {
+  return JSON.stringify(value === undefined ? null : value)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+let cachedClientScript: string | undefined;
+
+function readClientScript(): string {
+  if (cachedClientScript !== undefined) return cachedClientScript;
+  try {
+    cachedClientScript = fs.readFileSync(path.join(__dirname, '..', 'media', 'dashboard-client.js'), 'utf8');
+  } catch {
+    cachedClientScript = '';
+  }
+  return cachedClientScript;
+}
 
 type LaneId = 'pending' | 'in-progress' | 'blocked' | 'done' | 'untracked';
 
@@ -178,7 +203,13 @@ function renderProject(project: ProjectInfo): string {
     ${renderTodoBlock(project)}
     <div class="foot">会话 ${project.sessions.length}${
       project.runningSessions > 0 ? ` · 运行中 ${project.runningSessions}` : ''
-    } · 最近活动 ${relativeTime(project.lastActivity)}</div>
+    } · 最近活动 ${relativeTime(project.lastActivity)}
+      <button type="button" class="link task-add" data-action="add-project-task" data-name="${escapeHtml(
+        project.name,
+      )}" data-root="${escapeHtml(project.root)}" data-session="${escapeHtml(
+        project.current?.title ?? '',
+      )}" title="在任务看板「待办池」创建任务卡">＋ 加入任务看板</button>
+    </div>
     ${renderSessions(project, 4)}
     ${runs}
   </article>`;
@@ -985,128 +1016,36 @@ export function renderHtml(snapshot: Snapshot | undefined, options: RenderOption
     .team-band[data-band="ended"] .team-band-lanes { grid-template-columns: minmax(0, 1fr); }
     .team-bottom { grid-template-columns: minmax(0, 1fr); }
   }
+  .task-add { margin-left: 4px; font-size: .92em; }
+${TASK_BOARD_CSS}
 </style>
 </head>
 <body>
 <header>
-  <div class="title">进度总览</div>
-  <div class="meta" id="meta">${escapeHtml(content.summary)}</div>
-  <div class="row">
-    <input id="filter" type="search" placeholder="筛选项目…" aria-label="筛选项目">
-    <button id="team-toggle" type="button" aria-pressed="false">团队</button>
-    <button id="refresh" type="button">刷新</button>
+  <div class="header-top">
+    <div class="title">进度总览</div>
+    <nav class="view-tabs" role="tablist" aria-label="看板视图">
+      <button type="button" class="view-tab active" data-tab="progress" role="tab">项目进度</button>
+      <button type="button" class="view-tab" data-tab="tasks" role="tab">任务看板</button>
+    </nav>
   </div>
+  <div class="meta" id="meta">${escapeHtml(content.summary)}</div>
 </header>
-<div id="content">${content.body}</div>
+<div id="content">
+  <div id="view-progress">
+    <div class="row progress-tools">
+      <input id="filter" type="search" placeholder="筛选项目…" aria-label="筛选项目">
+      <button id="team-toggle" type="button" aria-pressed="false">团队</button>
+      <button id="refresh" type="button">刷新</button>
+    </div>
+    <div id="progress-body">${content.body}</div>
+  </div>
+  ${renderTaskBoardView()}
+</div>
 <script nonce="${options.nonce}">
-  const vscode = acquireVsCodeApi();
-  const refresh = document.getElementById('refresh');
-  if (refresh) refresh.addEventListener('click', () => vscode.postMessage({ type: 'refresh' }));
-  const filter = document.getElementById('filter');
-  const teamToggle = document.getElementById('team-toggle');
-  let teamOpen = false;
-  function applyTeamView() {
-    const view = document.getElementById('team-view');
-    const layout = document.querySelector('.layout');
-    if (!view) return;
-    view.hidden = !teamOpen;
-    if (layout) layout.style.display = teamOpen ? 'none' : '';
-    if (teamToggle) {
-      teamToggle.textContent = teamOpen ? '项目进度' : '团队';
-      teamToggle.setAttribute('aria-pressed', String(teamOpen));
-    }
-  }
-  if (teamToggle) {
-    teamToggle.addEventListener('click', () => {
-      teamOpen = !teamOpen;
-      applyTeamView();
-    });
-  }
-
-  function applyFilter() {
-    const needle = filter ? filter.value.trim().toLowerCase() : '';
-    for (const card of document.querySelectorAll('.card')) {
-      card.hidden = Boolean(needle) && !(card.dataset.search || '').includes(needle);
-    }
-    for (const lane of document.querySelectorAll('.lane')) {
-      const visibleCount = lane.querySelectorAll('.card:not([hidden])').length;
-      const count = lane.querySelector('[data-lane-count]');
-      if (count) count.textContent = String(visibleCount);
-      const wip = lane.querySelector('[data-wip-count]');
-      if (wip) {
-        wip.textContent = String(visibleCount) + ' / ${WIP_LIMIT} WIP';
-        wip.classList.toggle('over-limit', visibleCount > ${WIP_LIMIT});
-        const board = lane.closest('.board');
-        if (board) board.dataset.wipOver = String(visibleCount > ${WIP_LIMIT});
-      }
-    }
-  }
-
-  // In-place refresh: replace the dashboard body and keep filter text and scroll offsets, so a
-  // background update never yanks the view away from where the user is reading.
-  window.addEventListener('message', (event) => {
-    const message = event.data;
-    if (!message || message.type !== 'snapshot') return;
-    const meta = document.getElementById('meta');
-    if (meta) meta.textContent = message.summary || '';
-    const board = document.querySelector('.board');
-    const boardScroll = board ? { left: board.scrollLeft, top: board.scrollTop } : undefined;
-    const laneScrolls = Array.from(document.querySelectorAll('.lane-body')).map((el) => el.scrollTop);
-    const paneScrolls = Array.from(document.querySelectorAll('.pane-body')).map((el) => el.scrollTop);
-    const columnScrolls = Array.from(document.querySelectorAll('.column')).map((el) => el.scrollTop);
-    const teamView = document.getElementById('team-view');
-    const teamScroll = teamView ? teamView.scrollTop : 0;
-    const content = document.getElementById('content');
-    if (!content) return;
-    content.innerHTML = message.body || '';
-    const nextBoard = document.querySelector('.board');
-    if (nextBoard && boardScroll) {
-      nextBoard.scrollLeft = boardScroll.left;
-      nextBoard.scrollTop = boardScroll.top;
-    }
-    document.querySelectorAll('.lane-body').forEach((el, index) => {
-      if (laneScrolls[index] !== undefined) el.scrollTop = laneScrolls[index];
-    });
-    document.querySelectorAll('.pane-body').forEach((el, index) => {
-      if (paneScrolls[index] !== undefined) el.scrollTop = paneScrolls[index];
-    });
-    document.querySelectorAll('.column').forEach((el, index) => {
-      if (columnScrolls[index] !== undefined) el.scrollTop = columnScrolls[index];
-    });
-    applyTeamView();
-    applyFilter();
-    const nextTeam = document.getElementById('team-view');
-    if (nextTeam && teamScroll) nextTeam.scrollTop = teamScroll;
-  });
-
-  if (filter) {
-    filter.addEventListener('input', applyFilter);
-    filter.focus();
-  }
-  document.addEventListener('click', (event) => {
-    const target = event.target && event.target.closest ? event.target.closest('[data-action]') : null;
-    if (!target) return;
-    const action = target.dataset.action;
-    if (action === 'open-folder') {
-      event.preventDefault();
-      vscode.postMessage({ type: 'openFolder', path: target.dataset.path || '' });
-    } else if (action === 'open-session') {
-      event.preventDefault();
-      vscode.postMessage({
-        type: 'openSession',
-        sessionId: target.dataset.id || '',
-        root: target.dataset.root || '',
-        title: target.dataset.title || '',
-      });
-    }
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Enter' && event.key !== ' ') return;
-    const target = event.target;
-    if (!target || target.dataset === undefined || target.dataset.action !== 'open-folder') return;
-    event.preventDefault();
-    vscode.postMessage({ type: 'openFolder', path: target.dataset.path || '' });
-  });
+const INITIAL_BOARD = ${scriptJson(options.board)};
+const INITIAL_FEEDBACK = ${scriptJson(options.feedback || [])};
+${readClientScript()}
 </script>
 </body>
 </html>`;

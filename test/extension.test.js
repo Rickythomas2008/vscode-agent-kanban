@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert');
+const fs = require('node:fs');
 const Module = require('node:module');
+const os = require('node:os');
 const path = require('node:path');
 
 const root = path.join(__dirname, '..');
@@ -169,16 +171,18 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.ok(manifest.contributes.views.agentProgress.some((view) => view.id === 'agentProgress.dashboard'));
   assert.ok(manifest.contributes.viewsContainers.activitybar.some((container) => container.id === 'agentProgress'));
 
+  const storage = fs.mkdtempSync(path.join(os.tmpdir(), 'kanban-extension-'));
   const subscriptions = [];
   extension.activate({
     subscriptions,
     extensionUri: 'file:///extension',
-    extension: { packageJSON: { version: '0.1.0' } },
+    globalStorageUri: { fsPath: storage },
+    extension: { packageJSON: { version: '0.5.0' } },
   });
 
   assert.ok(captured.panel, 'dashboard panel must open on activation');
   assert.strictEqual(captured.panel.type, 'agentProgress.panel');
-  assert.strictEqual(captured.panel.title, 'Agent 项目进度看板');
+  assert.strictEqual(captured.panel.title, 'Agent 进度与任务看板');
   assert.strictEqual(captured.panel.column, 1, 'dashboard opens in the active editor column');
   assert.strictEqual(captured.panelOptions.retainContextWhenHidden, true);
   assert.strictEqual(captured.provider.viewType, 'agentProgress.dashboard', 'sidebar provider must be registered');
@@ -197,7 +201,7 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   assert.strictEqual(captured.statusBarItems.length, 1, 'a persistent dashboard entry must be available');
   assert.strictEqual(captured.statusBarItems[0].command, 'agentProgress.openPanel');
   assert.ok(
-    captured.statusBarItems[0].tooltip.startsWith('打开项目进度看板'),
+    captured.statusBarItems[0].tooltip.startsWith('打开 Agent 进度与任务看板'),
     'dashboard status bar entry must describe itself',
   );
   assert.ok(captured.statusBarItems[0].visible, 'dashboard status bar entry must be shown');
@@ -360,4 +364,5 @@ test('extension opens dashboard in an editor tab on activation', async () => {
   global.setInterval = realSetInterval;
 
   for (const item of subscriptions) item.dispose?.();
+  fs.rmSync(storage, { recursive: true, force: true });
 });

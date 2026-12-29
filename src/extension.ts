@@ -1,10 +1,20 @@
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { AgentHostIndex, AGENT_HOST_DB, readAgentHostIndex } from './core/chatSessions';
 import { defaultMemoryRoot, defaultSessionStateRoot } from './core/env';
+import {
+  ghCreateIssue,
+  ghEditIssue,
+  ghIssueDetail,
+  ghListIssues,
+  issueCardDescription,
+  issueCardTitle,
+} from './core/github';
 import { collectSnapshot } from './core/scan';
 import { resolveTaskBoardLocation } from './core/taskBoard';
+import { TaskBoardStore, TaskCard, TaskPatch, dueBuckets } from './core/taskBoardStore';
 import {
   CLI_SESSION_SCHEME,
   isSessionId,
@@ -24,7 +34,33 @@ const WATCH_DEBOUNCE_MS = 1200;
 /** A busy session rewrites its transcript constantly; keep scans at least this far apart. */
 const WATCH_MIN_INTERVAL_MS = 5000;
 
-type WebviewMessage = { type?: string; path?: string; sessionId?: string; root?: string; title?: string };
+type WebviewMessage = {
+  type?: string;
+  path?: string;
+  sessionId?: string;
+  root?: string;
+  title?: string;
+  name?: string;
+  columnId?: string;
+  id?: string;
+  cardId?: string;
+  commentId?: string;
+  number?: number;
+  text?: string;
+  url?: string;
+  state?: string;
+  limit?: number;
+  refresh?: boolean;
+  patch?: TaskPatch;
+  position?: number;
+  sessionTitle?: string;
+  tab?: string;
+  description?: string;
+  priority?: string;
+  assignee?: string;
+  labels?: string[];
+  due?: string;
+};
 
 function sameFolder(a: string, b: string): boolean {
   if (!a || !b) return false;
@@ -53,13 +89,21 @@ class Dashboard implements vscode.WebviewViewProvider {
   private panelReady = false;
   private viewReady = false;
   private indexCache: { path: string; mtimeMs: number; index: AgentHostIndex } | undefined;
+  private notifiedDueKeys = new Set<string>();
+  private notifiedDueDay = '';
 
   constructor(
     private readonly output: vscode.OutputChannel,
     private readonly status: vscode.StatusBarItem,
+    private tasks: TaskBoardStore,
     /** Path of `agent-host.db`, which maps a session folder id to the chat that owns it. */
     private readonly agentHostDb?: string,
   ) {}
+
+  reloadTaskBoard(store: TaskBoardStore): void {
+    this.tasks = store;
+    this.postBoard();
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
@@ -106,6 +150,7 @@ class Dashboard implements vscode.WebviewViewProvider {
       for (const warning of this.snapshot.warnings) this.output.appendLine(`  warn: ${warning}`);
       this.updateStatus();
       this.render();
+      this.maybeNotifyDue();
       this.scheduleActiveCheck();
     } finally {
       this.checking = false;
@@ -246,7 +291,7 @@ class Dashboard implements vscode.WebviewViewProvider {
     const running = (this.snapshot?.projects ?? []).reduce((sum, project) => sum + project.runningSessions, 0);
     this.status.text = running > 0 ? `$(dashboard) 看板 ${stamp} · ${running} 运行中` : `$(dashboard) 看板 ${stamp}`;
     const seconds = Math.round(this.checkIntervalMs() / 1000);
-    const parts = [`打开项目进度看板`, `上次检查 ${stamp}`];
+    const parts = [`打开 Agent 进度与任务看板`, `上次检查 ${stamp}`];
     if (running > 0) parts.push(`${running} 个会话正在运行`);
     if (this.watchers.length > 0) parts.push('会话文件变化后自动刷新');
     parts.push(seconds > 0 ? `兜底检查每 ${seconds} 秒` : '兜底检查已关闭');
@@ -266,7 +311,7 @@ class Dashboard implements vscode.WebviewViewProvider {
       return;
     }
     this.panelReady = false;
-    this.panel = vscode.window.createWebviewPanel('agentProgress.panel', 'Agent 项目进度看板', vscode.ViewColumn.Active, {
+    this.panel = vscode.window.createWebviewPanel('agentProgress.panel', 'Agent 进度与任务看板', vscode.ViewColumn.Active, {
       enableScripts: true,
       retainContextWhenHidden: true,
       localResourceRoots: [context.extensionUri],
@@ -342,8 +387,354 @@ class Dashboard implements vscode.WebviewViewProvider {
       case 'openSession':
         void this.openSession(message.sessionId ?? '', message.root ?? '', message.title ?? '');
         break;
+      case 'getBoard':
+      case 'feedbackList':
+        this.postBoard();
+        break;
+      case 'taskCreate':
+        this.runBoardOp(() =>
+          this.tasks.createTask({
+            columnId: message.columnId ?? '',
+            title: message.title ?? '',
+            description: message.description ?? '',
+            priority: message.priority,
+            assignee: message.assignee,
+            labels: message.labels,
+            due: message.due,
+          }),
+        );
+        break;
+      case 'taskUpdate':
+        this.runBoardOp(() => this.tasks.updateTask(message.id ?? '', message.patch ?? {}));
+        break;
+      case 'taskMove':
+        this.runBoardOp(() =>
+          this.tasks.updateTask(message.id ?? '', {
+            columnId: message.columnId ?? '',
+            position: message.position,
+          }),
+        );
+        break;
+      case 'taskDelete':
+        this.runBoardOp(() => this.tasks.deleteTask(message.id ?? ''));
+        break;
+      case 'commentAdd':
+        this.runBoardOp(() => this.tasks.addComment(message.cardId ?? '', message.text ?? ''));
+        break;
+      case 'commentDelete':
+        this.runBoardOp(() => this.tasks.deleteComment(message.cardId ?? '', message.commentId ?? ''));
+        break;
+      case 'columnAdd':
+        this.runBoardOp(() => this.tasks.addColumn(message.name ?? ''));
+        break;
+      case 'columnRename':
+        this.runBoardOp(() => this.tasks.renameColumn(message.id ?? '', message.name ?? ''));
+        break;
+      case 'columnDelete':
+        this.runBoardOp(() => this.tasks.deleteColumn(message.id ?? ''));
+        break;
+      case 'boardImport':
+        void this.importBoardFile();
+        break;
+      case 'boardExport':
+        void this.exportBoardFile();
+        break;
+      case 'ghIssues':
+        void this.listGithubIssues(message);
+        break;
+      case 'ghSync':
+        void this.syncGithubIssues();
+        break;
+      case 'ghImport':
+        void this.importGithubIssue(Number(message.number));
+        break;
+      case 'ghPush':
+        void this.pushCardToGithub(message.cardId ?? '');
+        break;
+      case 'openExternal':
+        void this.openExternalUrl(message.url ?? '');
+        break;
+      case 'addProjectTask':
+        this.addProjectTaskCard(message);
+        break;
       default:
         break;
+    }
+  }
+
+  private webviews(): vscode.Webview[] {
+    const list: vscode.Webview[] = [];
+    if (this.panel) list.push(this.panel.webview);
+    if (this.view) list.push(this.view.webview);
+    return list;
+  }
+
+  private postToWebviews(payload: unknown): void {
+    for (const webview of this.webviews()) {
+      try {
+        const pending = webview.postMessage(payload);
+        if (pending && pending.then) void pending.then(undefined, () => undefined);
+      } catch {
+        // webview may be disposed mid-post
+      }
+    }
+  }
+
+  private postBoard(): void {
+    this.postToWebviews({
+      type: 'taskBoard',
+      board: this.tasks.snapshot(),
+      feedback: this.tasks.feedback(50).entries,
+    });
+  }
+
+  private postToast(message: string, level: 'info' | 'error' | 'success' = 'info'): void {
+    this.postToWebviews({ type: 'toast', message, level });
+  }
+
+  private runBoardOp(action: () => unknown): void {
+    try {
+      action();
+      this.postBoard();
+      this.maybeNotifyDue();
+    } catch (error) {
+      this.postToast((error as Error).message, 'error');
+    }
+  }
+
+  private maybeNotifyDue(): void {
+    const day = new Date().toISOString().slice(0, 10);
+    if (this.notifiedDueDay !== day) {
+      this.notifiedDueDay = day;
+      this.notifiedDueKeys.clear();
+    }
+    const buckets = dueBuckets(this.tasks.snapshot());
+    const fresh = [...buckets.overdue, ...buckets.dueToday].filter((card) => !this.notifiedDueKeys.has(card.id));
+    if (fresh.length === 0) return;
+    for (const card of fresh) this.notifiedDueKeys.add(card.id);
+    const text = `任务看板：逾期 ${buckets.overdue.length} · 今日到期 ${buckets.dueToday.length}`;
+    void Promise.resolve(vscode.window.showInformationMessage(text, '打开任务看板')).then((choice) => {
+      if (choice !== '打开任务看板') return;
+      if (this.panel) {
+        this.postToWebviews({ type: 'switchTab', tab: 'tasks' });
+        return;
+      }
+      void vscode.commands.executeCommand('agentProgress.openPanel');
+      setTimeout(() => this.postToWebviews({ type: 'switchTab', tab: 'tasks' }), 600);
+    });
+  }
+
+  private addProjectTaskCard(message: WebviewMessage): void {
+    const name = (message.name ?? '').trim();
+    if (!name) {
+      this.postToast('缺少项目名称', 'error');
+      return;
+    }
+    try {
+      const backlog = this.tasks.snapshot().columns[0];
+      if (!backlog) throw new Error('任务看板没有列，请先新建一列');
+      const description = [
+        message.root ? `项目目录：${message.root}` : '',
+        message.sessionTitle ? `当前会话：${message.sessionTitle}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
+      this.tasks.createTask({
+        columnId: backlog.id,
+        title: `跟进项目：${name}`,
+        description,
+        priority: 'P2',
+        labels: ['project'],
+      });
+      this.postBoard();
+      this.postToWebviews({ type: 'switchTab', tab: 'tasks' });
+      this.postToast(`已把「${name}」加入任务看板「${backlog.name}」`, 'success');
+      this.maybeNotifyDue();
+    } catch (error) {
+      this.postToast((error as Error).message, 'error');
+    }
+  }
+
+  private async exportBoardFile(): Promise<void> {
+    const target = await vscode.window.showSaveDialog({
+      saveLabel: '导出任务看板',
+      filters: { JSON: ['json'] },
+      defaultUri: vscode.Uri.file(`task-board-${new Date().toISOString().slice(0, 10)}.json`),
+    });
+    if (!target) return;
+    await vscode.workspace.fs.writeFile(target, Buffer.from(this.tasks.exportJson(), 'utf8'));
+    this.postToast(`已导出任务看板：${target.fsPath}`, 'success');
+  }
+
+  private async importBoardFile(): Promise<void> {
+    const picks = await vscode.window.showOpenDialog({
+      canSelectMany: false,
+      openLabel: '导入任务看板',
+      filters: { JSON: ['json'] },
+    });
+    if (!picks || picks.length === 0) return;
+    try {
+      const raw = Buffer.from(await vscode.workspace.fs.readFile(picks[0])).toString('utf8');
+      const result = this.tasks.importBoard(JSON.parse(raw));
+      this.postBoard();
+      this.maybeNotifyDue();
+      this.postToast(`导入完成：${result.columns} 列 / ${result.cards} 卡；快照 ${result.backup}`, 'success');
+    } catch (error) {
+      this.postToast(`导入失败：${(error as Error).message}`, 'error');
+    }
+  }
+
+  private githubRepo(): string {
+    return (vscode.workspace.getConfiguration('agentProgress').get<string>('githubRepo', '') || '').trim();
+  }
+
+  private async openExternalUrl(url: string): Promise<void> {
+    if (!/^https?:\/\//i.test(url)) return;
+    await vscode.env.openExternal(vscode.Uri.parse(url));
+  }
+
+  private async listGithubIssues(message: WebviewMessage): Promise<void> {
+    const repo = this.githubRepo();
+    if (!repo) {
+      this.postToWebviews({ type: 'ghError', error: '未配置 agentProgress.githubRepo' });
+      return;
+    }
+    const state: 'open' | 'closed' | 'all' =
+      message.state === 'open' || message.state === 'closed' ? message.state : 'all';
+    const limit = Math.max(1, Math.min(300, Number(message.limit) || 200));
+    try {
+      const result = await ghListIssues(repo, state, limit);
+      this.postToWebviews({ type: 'ghIssues', data: { repo, ...result } });
+    } catch (error) {
+      this.postToWebviews({ type: 'ghError', error: (error as Error).message });
+    }
+  }
+
+  private githubIssuesColumnId(): string {
+    const existing = this.tasks
+      .snapshot()
+      .columns.find((column) => column.id === 'gh-issues' || column.name === 'GitHub Issues');
+    if (existing) return existing.id;
+    return this.tasks.addColumn('GitHub Issues').id;
+  }
+
+  private async syncGithubIssues(): Promise<void> {
+    const repo = this.githubRepo();
+    if (!repo) {
+      this.postToast('未配置 agentProgress.githubRepo', 'error');
+      return;
+    }
+    try {
+      const { issues } = await ghListIssues(repo, 'open', 100);
+      const existing = new Set(
+        this.tasks
+          .snapshot()
+          .columns.flatMap((column) => column.cards)
+          .map((card) => String(card.gh ?? ''))
+          .filter(Boolean),
+      );
+      let imported = 0;
+      let skipped = 0;
+      for (const issue of issues) {
+        const key = String(issue.number);
+        if (existing.has(key)) {
+          skipped += 1;
+          continue;
+        }
+        this.tasks.createTask({
+          columnId: this.githubIssuesColumnId(),
+          title: issueCardTitle(issue.number, issue.title),
+          description: issueCardDescription('', issue.url),
+          priority: 'P2',
+          labels: ['gh', ...issue.labels],
+          gh: issue.number,
+        });
+        existing.add(key);
+        imported += 1;
+      }
+      this.postBoard();
+      this.maybeNotifyDue();
+      this.postToast(`同步完成：新增 ${imported} / 跳过 ${skipped}（共 ${issues.length}，仓库 ${repo}）`, 'success');
+    } catch (error) {
+      this.postToast(`同步失败：${(error as Error).message}`, 'error');
+    }
+  }
+
+  private async importGithubIssue(number: number): Promise<void> {
+    const repo = this.githubRepo();
+    if (!repo) {
+      this.postToast('未配置 agentProgress.githubRepo', 'error');
+      return;
+    }
+    if (!Number.isFinite(number) || number <= 0) {
+      this.postToast('无效的 Issue 编号', 'error');
+      return;
+    }
+    const exists = this.tasks
+      .snapshot()
+      .columns.some((column) => column.cards.some((card) => card.gh && Number(card.gh) === number));
+    if (exists) {
+      this.postToast(`该 issue 已在看板上（#${number}）`, 'error');
+      return;
+    }
+    try {
+      const detail = await ghIssueDetail(repo, number);
+      const card = this.tasks.createTask({
+        columnId: this.githubIssuesColumnId(),
+        title: issueCardTitle(detail.number, detail.title),
+        description: issueCardDescription(detail.body, detail.url),
+        priority: 'P2',
+        labels: ['gh', ...detail.labels],
+        gh: detail.number,
+      });
+      this.postBoard();
+      this.maybeNotifyDue();
+      this.postToast(`已导入 #${detail.number}（卡片 ${card.id}）`, 'success');
+    } catch (error) {
+      this.postToast(`导入失败：${(error as Error).message}`, 'error');
+    }
+  }
+
+  private findCard(cardId: string): TaskCard | undefined {
+    for (const column of this.tasks.snapshot().columns) {
+      const found = column.cards.find((card) => card.id === cardId);
+      if (found) return found;
+    }
+    return undefined;
+  }
+
+  private async pushCardToGithub(cardId: string): Promise<void> {
+    const repo = this.githubRepo();
+    if (!repo) {
+      this.postToast('未配置 agentProgress.githubRepo', 'error');
+      return;
+    }
+    const card = this.findCard(cardId);
+    if (!card) {
+      this.postToast('卡片不存在', 'error');
+      return;
+    }
+    const body = [
+      card.description,
+      '',
+      '---',
+      `来自任务看板 · 卡片 ${card.id} · 优先级 ${card.priority}${card.assignee ? ` · 负责人 ${card.assignee}` : ''}`,
+    ]
+      .join('\n')
+      .trim();
+    try {
+      if (card.gh) {
+        await ghEditIssue(repo, card.gh, card.title, body);
+        this.postToast(`已更新 Issue #${card.gh}（${repo}）`, 'success');
+      } else {
+        const number = await ghCreateIssue(repo, card.title, body);
+        const labels = Array.from(new Set([...(card.labels || []), 'gh']));
+        this.tasks.updateTask(card.id, { labels, gh: number });
+        this.postBoard();
+        this.postToast(`已创建 Issue #${number}（${repo}）`, 'success');
+      }
+    } catch (error) {
+      this.postToast(`推送失败：${(error as Error).message}`, 'error');
     }
   }
 
@@ -514,7 +905,12 @@ class Dashboard implements vscode.WebviewViewProvider {
 
   private html(webview: vscode.Webview): string {
     const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    return renderHtml(this.snapshot, { nonce, cspSource: webview.cspSource });
+    return renderHtml(this.snapshot, {
+      nonce,
+      cspSource: webview.cspSource,
+      board: this.tasks.snapshot(),
+      feedback: this.tasks.feedback(50).entries,
+    });
   }
 
   private render(): void {
@@ -553,16 +949,37 @@ class Dashboard implements vscode.WebviewViewProvider {
   }
 }
 
+function localAuthor(): string {
+  try {
+    return os.userInfo().username || '本机用户';
+  } catch {
+    return '本机用户';
+  }
+}
+
+function taskBoardFile(context: vscode.ExtensionContext): string {
+  const configured = (vscode.workspace.getConfiguration('agentProgress').get<string>('taskBoardFile', '') || '').trim();
+  if (configured) return configured;
+  const storage =
+    context.globalStorageUri?.fsPath ||
+    path.join(os.tmpdir(), 'agent-progress-kanban', String(process.pid));
+  return path.join(storage, 'task-board.json');
+}
+
+function createTaskStore(context: vscode.ExtensionContext): TaskBoardStore {
+  return new TaskBoardStore(taskBoardFile(context), { author: localAuthor() });
+}
+
 export function activate(context: vscode.ExtensionContext): void {
   const output = vscode.window.createOutputChannel('Agent 项目进度');
   console.log('[agent-progress] activating');
   output.appendLine(`[agent-progress] activated (v${context.extension.packageJSON.version as string})`);
   const dashboardStatusBar = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
   dashboardStatusBar.text = '$(dashboard) 看板';
-  dashboardStatusBar.tooltip = '打开项目进度看板';
+  dashboardStatusBar.tooltip = '打开 Agent 进度与任务看板';
   dashboardStatusBar.command = 'agentProgress.openPanel';
   dashboardStatusBar.show();
-  const dashboard = new Dashboard(output, dashboardStatusBar, agentHostDbPath(context));
+  const dashboard = new Dashboard(output, dashboardStatusBar, createTaskStore(context), agentHostDbPath(context));
 
   context.subscriptions.push(
     output,
@@ -576,6 +993,9 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('agentProgress.exportSnapshot', () => dashboard.exportSnapshot()),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('agentProgress')) {
+        if (event.affectsConfiguration('agentProgress.taskBoardFile')) {
+          dashboard.reloadTaskBoard(createTaskStore(context));
+        }
         dashboard.schedule();
         void dashboard.refresh('config');
       }

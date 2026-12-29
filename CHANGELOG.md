@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.0 - 2026-12-29
+
+- Merge the local 0.5.0 task-board work with the remote 0.5.1 line from `origin/main` (PR #1 diff review + reconciliation):
+  - Keep the 0.5.1 team-view **任务看板（Team Task Dashboard）** zone (read-only `data/board.json` integration via `agentProgress.taskBoardPath`, due buckets, assignee workload matched to team members, activity feed, manual-move feedback), per-member 看板 chips, per-group 看板未完成 counts and the 看板未完成 KPI.
+  - Keep the interactive **任务看板** tab (local board store, columns/cards/comments/activity, drag-and-drop, list / calendar / issues / activity views, presets, due alerts and notifications, manual-move feedback, import/export with backups, optional GitHub Issues sync) and the **＋ 加入任务看板** project-card action, plus `agentProgress.taskBoardFile` and `agentProgress.githubRepo`.
+  - Split the two task-board modules to avoid the add/add collision: `src/core/taskBoard.ts` stays the read-only Team Task Dashboard reader; the editable store lives in `src/core/taskBoardStore.ts` (tests in `test/taskBoardStore.test.js`).
+  - 30-second fallback check default, team view, live todos pane and Agent Host chat opening are unchanged.
+
 ## 0.5.1 - 2026-12-29
 
 - Change the fallback progress check interval (`agentProgress.progressCheckSeconds`) default from 300 s to 30 s; explicit user settings and the legacy `refreshIntervalMinutes` fallback are unchanged. Update docs and tests to the 30 s default.
