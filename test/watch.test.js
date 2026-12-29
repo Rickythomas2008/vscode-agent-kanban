@@ -158,20 +158,33 @@ test('a running session is picked up by file watching without waiting for the ti
     );
 
     // A live host keeps inuse.<pid>.lock while it works in the session.
-    fs.writeFileSync(path.join(sessionDir, `inuse.${process.pid}.lock`), 'lock', 'utf8');
+    // Auto-refresh is throttled to once per 30 s, so fast-forward past the floor first.
+    const realNow = Date.now;
+    Date.now = () => realNow() + 30000;
+    try {
+      fs.writeFileSync(path.join(sessionDir, `inuse.${process.pid}.lock`), 'lock', 'utf8');
 
-    assert.ok(
-      await waitFor(() => captured.outputLines.some((line) => line.includes('(watch)'))),
-      'writing session files must trigger a watch-driven scan',
-    );
-    assert.ok(
-      await waitFor(() => captured.statusBarItems[0].text.includes('运行中')),
-      'the status bar must report the running session picked up by the watcher',
-    );
+      assert.ok(
+        await waitFor(() => captured.outputLines.some((line) => line.includes('(watch)'))),
+        'writing session files must trigger a watch-driven scan',
+      );
+      assert.ok(
+        await waitFor(() => captured.statusBarItems[0].text.includes('运行中')),
+        'the status bar must report the running session picked up by the watcher',
+      );
+    } finally {
+      Date.now = realNow;
+    }
     assert.ok(
       captured.messages.some((message) => message.type === 'snapshot' && message.body.includes('正在执行')),
       'the pushed board body must show the running session',
     );
+
+    const watchScans = () => captured.outputLines.filter((line) => line.includes('(watch)')).length;
+    const before = watchScans();
+    fs.writeFileSync(path.join(sessionDir, 'probe.txt'), 'probe', 'utf8');
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.strictEqual(watchScans(), before, 'file changes must not refresh more often than once per 30 s');
   } finally {
     for (const item of subscriptions) item.dispose?.();
     fs.rmSync(base, { recursive: true, force: true });

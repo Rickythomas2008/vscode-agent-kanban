@@ -19,10 +19,14 @@ test('webview client is valid script and avoids APIs unavailable in VS Code webv
     'columnAdd',
     'boardImport',
     'boardExport',
+    'boardSchedule',
     'ghIssues',
     'addProjectTask',
   ]) {
     assert.ok(clientSource.includes(type), `client must handle ${type}`);
+  }
+  for (const marker of ['t-schedule-run', 't-schedule-info', 'orderedColumnCards', 't-queue', 'updateScheduleInfo']) {
+    assert.ok(clientSource.includes(marker), `client must include ${marker}`);
   }
   assert.ok(!/\b(alert|confirm|prompt)\(/.test(clientSource), 'webviews do not support alert/confirm/prompt');
   assert.ok(!/\bfetch\(/.test(clientSource), 'client must use postMessage instead of fetch');
@@ -44,7 +48,15 @@ test('merged dashboard keeps the team view and the task board side by side', () 
     },
     { nonce: 'merge', cspSource: 'vscode-resource:' },
   );
-  for (const marker of ['id="team-toggle"', 'id="team-view"', 'data-tab="progress"', 'data-tab="tasks"', 'id="view-tasks"']) {
+  for (const marker of [
+    'id="team-toggle"',
+    'id="team-view"',
+    'data-tab="progress"',
+    'data-tab="tasks"',
+    'id="view-tasks"',
+    'id="t-schedule-run"',
+    'id="t-schedule-info"',
+  ]) {
     assert.ok(html.includes(marker), `merged dashboard must keep ${marker}`);
   }
   const script = html.match(/<script nonce="merge">([\s\S]*?)<\/script>/);

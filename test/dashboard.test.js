@@ -116,6 +116,7 @@ test('dashboard handles task board messages end to end', async () => {
     memoryRoot: path.join(dir, 'no-memory'),
     taskBoardFile: boardFile,
     githubRepo: '',
+    scheduleAuto: false,
   });
   const realSetInterval = global.setInterval;
   global.setInterval = () => ({ fake: true });
@@ -137,6 +138,9 @@ test('dashboard handles task board messages end to end', async () => {
     const boardMsg = captured.messages.find((message) => message.type === 'taskBoard');
     assert.ok(boardMsg, 'getBoard must push the board');
     assert.strictEqual(boardMsg.board.columns.length, 5);
+    assert.ok(boardMsg.schedule, 'taskBoard messages must carry the weekly schedule plan');
+    assert.ok(boardMsg.schedule.weeklyCapacity > 0);
+    assert.strictEqual(boardMsg.schedule.weekHours, 168);
 
     webview.handler({
       type: 'taskCreate',
@@ -189,6 +193,22 @@ test('dashboard handles task board messages end to end', async () => {
     webview.handler({ type: 'taskDelete', id: created.id });
     const afterDelete = [...captured.messages].reverse().find((message) => message.type === 'taskBoard');
     assert.ok(!afterDelete.board.columns.flatMap((column) => column.cards).some((card) => card.id === created.id));
+
+    webview.handler({ type: 'taskCreate', columnId: 'backlog', title: '排期卡' });
+    const afterQueued = [...captured.messages].reverse().find((message) => message.type === 'taskBoard');
+    const queued = afterQueued.board.columns[0].cards.find((card) => card.title === '排期卡');
+    assert.ok(queued, 'scheduleAuto=false must leave new backlog cards in 待办池');
+    webview.handler({ type: 'boardSchedule' });
+    const afterSchedule = [...captured.messages].reverse().find((message) => message.type === 'taskBoard');
+    const todoIds = afterSchedule.board.columns[1].cards.map((card) => card.id);
+    assert.ok(todoIds.includes(queued.id), 'boardSchedule must move the oldest 待办池 cards into 本周待办');
+    assert.ok(todoIds.indexOf(projectCard.id) >= 0 && todoIds.indexOf(projectCard.id) < todoIds.indexOf(queued.id),
+      'FIFO: the older project card is queued before the newer card');
+    assert.ok(afterSchedule.board.columns[0].cards.length === 0, 'all backlog cards fit into weekly capacity');
+    assert.ok(
+      captured.messages.some((message) => message.type === 'toast' && /排期完成/.test(message.message)),
+      'manual scheduling confirms with a summary toast',
+    );
   } finally {
     global.setInterval = realSetInterval;
     for (const item of subscriptions) item.dispose?.();

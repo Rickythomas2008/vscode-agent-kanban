@@ -101,6 +101,7 @@ export const TASK_BOARD_CSS = `
   .t-chip.P1 { color: var(--t-orange); }
   .t-chip.P2 { color: var(--t-blue); }
   .t-chip.P3 { color: var(--t-muted); }
+  .t-chip.t-queue { color: var(--t-green); }
   .t-label {
     border-radius: 999px; padding: 0 6px; font-size: .92em; line-height: 1.6;
     color: var(--t-blue); border: 1px solid var(--t-blue);
@@ -225,10 +226,13 @@ export function renderTaskBoardView(): string {
     <button id="t-add-column" class="t-btn t-ghost" type="button">＋ 新建列</button>
     <button id="t-export" class="t-btn t-ghost" type="button" title="导出任务看板 JSON">导出</button>
     <button id="t-import" class="t-btn t-ghost" type="button" title="导入任务看板 JSON（自动快照）">导入</button>
+    <button id="t-refresh" class="t-btn t-ghost" type="button" title="立即重新扫描并刷新看板（自动刷新最快每 30 秒一次）">刷新</button>
     <button id="t-sync-issues" class="t-btn t-ghost" type="button" title="从 GitHub 导入 open issues（需配置仓库）">同步 Issues</button>
+    <button id="t-schedule-run" class="t-btn t-ghost" type="button" title="按周容量与首次录入时间重排：待办池 → 本周待办">排期本周</button>
     <button id="t-alert-chip" class="t-btn t-ghost t-hidden" type="button" title="逾期 / 今日到期任务">到期提醒</button>
     <button id="t-feedback-chip" class="t-btn t-ghost t-hidden" type="button" title="手动拖拽的任务调整记录">手动调整</button>
-    <span id="t-sync-status" class="t-sync t-ok">本地</span>
+    <span id="t-sync-status" class="t-sync t-bad" title="在设置中填写 agentProgress.githubRepo（owner/repo）后可用">GitHub 未配置</span>
+    <span id="t-schedule-info" class="t-sync" aria-live="polite"></span>
   </div>
   <div id="t-board" class="t-board" aria-label="任务看板"></div>
 

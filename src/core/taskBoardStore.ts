@@ -1,6 +1,13 @@
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
+import {
+  TaskScheduleOptions,
+  TaskSchedulePlan,
+  compareFifo,
+  computeSchedulePlan,
+  findRoleColumn,
+} from './taskSchedule';
 
 export type TaskPriority = 'P0' | 'P1' | 'P2' | 'P3';
 
@@ -496,6 +503,85 @@ export class TaskBoardStore {
       columns: board.columns.length,
       cards: board.columns.reduce((sum, column) => sum + column.cards.length, 0),
     };
+  }
+
+  /** Read-only calculation of the weekly 待办池 → 本周待办 classification. */
+  planWeek(options: TaskScheduleOptions = {}): TaskSchedulePlan {
+    return computeSchedulePlan(this.ensureLoaded(), options);
+  }
+
+  /**
+   * Re-balance 待办池 and 本周待办 against the weekly capacity.
+   *
+   * - 待办池 stays in FIFO claim order (oldest `createdAt` first).
+   * - Unclaimed 本周待办 cards over capacity return to 待办池 (newest first).
+   * - Oldest 待办池 cards fill the remaining 本周待办 slots first.
+   */
+  scheduleWeek(options: TaskScheduleOptions = {}): {
+    plan: TaskSchedulePlan;
+    movedIn: string[];
+    movedOut: string[];
+    changed: boolean;
+  } {
+    const board = this.ensureLoaded();
+    const plan = computeSchedulePlan(board, options);
+    const backlog = findRoleColumn(board, 'backlog');
+    const todo = findRoleColumn(board, 'todo');
+    const stamp = this.now();
+    const movedIn: string[] = [];
+    const movedOut: string[] = [];
+    let changed = false;
+
+    if (backlog && todo) {
+      const ordered = backlog.cards.slice().sort(compareFifo);
+      if (ordered.some((card, index) => card !== backlog.cards[index])) {
+        backlog.cards = ordered;
+        changed = true;
+      }
+
+      for (const id of plan.toDemote) {
+        const index = todo.cards.findIndex((card) => card.id === id);
+        if (index < 0) continue;
+        const [card] = todo.cards.splice(index, 1);
+        card.activity = Array.isArray(card.activity) ? card.activity : [];
+        card.activity.push({
+          id: this.newId(),
+          type: 'schedule',
+          text: `排期：超出本周容量（${plan.weeklyCapacity}），退回「${backlog.name}」`,
+          author: this.author,
+          at: stamp,
+        });
+        if (card.activity.length > MAX_ACTIVITY) card.activity.splice(0, card.activity.length - MAX_ACTIVITY);
+        card.updatedAt = stamp;
+        backlog.cards.push(card);
+        backlog.cards.sort(compareFifo);
+        movedOut.push(id);
+        changed = true;
+      }
+
+      for (const id of plan.toSchedule) {
+        const index = backlog.cards.findIndex((card) => card.id === id);
+        if (index < 0) continue;
+        const [card] = backlog.cards.splice(index, 1);
+        const position = plan.queue.find((entry) => entry.id === id)?.position ?? index + 1;
+        card.activity = Array.isArray(card.activity) ? card.activity : [];
+        card.activity.push({
+          id: this.newId(),
+          type: 'schedule',
+          text: `排期：按首次录入时间入「${todo.name}」（待办池队列 #${position}，周容量 ${plan.weeklyCapacity}）`,
+          author: this.author,
+          at: stamp,
+        });
+        if (card.activity.length > MAX_ACTIVITY) card.activity.splice(0, card.activity.length - MAX_ACTIVITY);
+        card.updatedAt = stamp;
+        todo.cards.push(card);
+        movedIn.push(id);
+        changed = true;
+      }
+    }
+
+    if (changed) this.save();
+    return { plan, movedIn, movedOut, changed };
   }
 
   exportJson(): string {

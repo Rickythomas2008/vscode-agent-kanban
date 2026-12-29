@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 - 2026-12-29
+
+- **待办池 / 本周待办分类与排期**：`待办池` 作为总池与第一步认领队列，按卡片首次录入时间（`createdAt`）FIFO 排队，最老的先执行（卡片显示 `队列 #N`，待办池列按 FIFO 展示与存储）；`本周待办` 作为储备与排期，按周容量自动分类：`周容量 = floor(有效并发 × 每周工时 ÷ 平均任务时长)`，有效并发 = `min(teamConcurrency, rosterSize × agentConcurrency)`，平均任务时长取历史完成卡片 `claim/delegate → execute/accept` 时长均值（无历史用 `scheduleDefaultTaskHours`），每周工时默认 168h（24×7）。已占用容量 = 本周已完成 + 评审/验收 + 进行中 + 待办里已领取；超空位的未领取卡片（最新优先）退回待办池，再从待办池按 FIFO 补足空位，自动写 `schedule` 活动。
+- 新设置：`agentProgress.scheduleAuto`（默认 true）、`scheduleAgentConcurrency`（默认 1）、`scheduleTeamConcurrency`（默认 4）、`scheduleDefaultTaskHours`（默认 8）、`scheduleWeekHours`（默认 168）。任务看板工具栏新增「排期本周」按钮与周容量 / 并发 / 平均耗时 / 空位 / 待办池提示（含公式 tooltip），`taskBoard` webview 消息与首屏脚本携带 `schedule` 计划；新增 `boardSchedule` 消息。实现位于 `src/core/taskSchedule.ts` 与 `TaskBoardStore.scheduleWeek()`。
+- Fix `describeGhFailure` typing so `tsc` accepts `ExecFileException.code` (`string | number | null`) and the extension builds cleanly.
+- Throttle dashboard auto-refresh to at most once every 30 s: file-watch refreshes now share the same 30 s floor (`WATCH_MIN_INTERVAL_MS` 5 s → 30 s, renamed `MIN_AUTO_REFRESH_MS`) and `agentProgress.activeCheckSeconds` defaults to 30 s instead of 20 s. `progressCheckSeconds` stays at 30 s.
+- Add a **刷新** button to the 任务看板 toolbar (next to 导出 / 导入) that refreshes immediately: it re-scans the snapshot, re-pushes the task board and shows a 「已刷新」 toast. The 项目进度 刷新 button now also re-pushes the task board and toasts.
+- GitHub Issues 同步修复：`agentProgress.githubRepo` 现接受 `owner/repo`、`https://github.com/owner/repo(.git)`、`git@github.com:owner/repo` 写法；非字符串 / 空 / 格式无效返回可理解的错误提示（不再 unhandledRejection 导致点击无反应）；新增 `[gh]` 日志；工具栏 chip 显示实际仓库；配置变更时推送 `ghConfig` 并清空 Issues 缓存。新增 `test/github.test.js`。
+
 ## 0.6.0 - 2026-12-29
 
 - Merge the local 0.5.0 task-board work with the remote 0.5.1 line from `origin/main` (PR #1 diff review + reconciliation):

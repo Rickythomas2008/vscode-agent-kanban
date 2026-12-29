@@ -8,7 +8,7 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 
 - VS Code 启动后在编辑器标签页打开 Dashboard；Activity Bar 的 **Agent 看板** 入口可查看侧栏看板，并用视图标题栏按钮重新打开编辑器标签页或刷新。
 - 顶部标签页在 **项目进度** 与 **任务看板** 之间切换；项目进度内的「团队 / 项目进度」按钮切换团队视图。
-- 近实时刷新：监听会话状态目录和团队记忆目录，会话一写入（transcript、session.db、收工记录）就自动刷新看板，约 1–2 秒生效；有会话正在运行时每 20 秒再复查一次，无会话运行时按 `progressCheckSeconds`（默认 30 秒）兜底检查。状态栏显示上次检查时间与运行中的会话数。
+- 节流刷新：自动刷新（监听会话状态目录和团队记忆目录、运行中会话复查、兜底检查）最快每 30 秒一次；有会话正在运行时每 `activeCheckSeconds`（默认 30 秒）复查一次，无会话运行时按 `progressCheckSeconds`（默认 30 秒）兜底检查。页面上的「刷新」按钮可立即手动刷新（项目进度与任务看板两个标签页都有）。状态栏显示上次检查时间与运行中的会话数。
 - 刷新采用原地更新：只替换看板主体，保留筛选关键词与滚动位置，不会把视图弹回顶部。
 - Kanban 泳道：待办、进行中、已阻塞、已完成、未跟踪。
 - 按项目查看 Git 分支、未提交变更、待办统计、活跃会话与近期交付。
@@ -32,9 +32,23 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 - **手动调整回传**：拖拽移动写入同目录的 `team-feedback.jsonl`，顶栏「手动调整」显示未读数量。
 - **导入 / 导出**：导出任务看板 JSON；导入替换前自动快照到 `backups/board-<时间戳>.json`，可直接导入原 team-task-dashboard 的 `data/board.json`。
 - **GitHub Issues 同步**（可选）：配置 `agentProgress.githubRepo` 且本机 `gh` 已登录时，可从 GitHub 导入 open issues、在 Issues 视图批量/单条导入看板，并把卡片推送为 Issue（按 `gh` 编号幂等）。
+- **待办池 / 本周待办排期**：`待办池` 是总池与第一步任务认领队列（卡片上显示 `队列 #N`，按首次录入时间从老到新排列）；`本周待办` 是按周容量计算的储备与排期。工具栏显示「周容量 / 并发 / 平均耗时 / 空位 / 待办池」并可点「排期本周」立即重排；`agentProgress.scheduleAuto` 默认开启，任务看板每次变更或打开时自动把最老的待办池卡片排入本周待办。
 - **成员名册**：默认内置 22 个团队 sub-agent 名称作为负责人候选。
 
 > 任务看板标签页编辑的是本机任务看板文件（`agentProgress.taskBoardFile`）；团队视图里的「任务看板（Team Task Dashboard）」分区只读展示 team-task-dashboard 的 `data/board.json`（`agentProgress.taskBoardPath`）。两者数据源独立，可在看板标签页点「导入」把后者的 board.json 复制进本机任务看板再编辑。
+
+### 待办池与本周待办
+
+两列的分工与自动分类口径：
+
+- **待办池 Backlog 是总池**，也是第一步认领位置。卡片按**首次录入时间**（`createdAt`）排队，**最老的卡片先执行**；看板把待办池按 FIFO 排序并在卡片上标 `队列 #N`，认领 / 排期都按这个顺序取卡。数组顺序在排期时同步为 FIFO 顺序（同时间戳按卡片 id 稳定排序）。
+- **本周待办 To Do 是本周的储备与排期**：当各 sub-agent / 团队已认领、正在执行的任务达到并发上限时，本周待办存放接下来要做的卡片，其数量由周容量约束。
+- **周容量** = `有效并发 × 每周工时 ÷ 平均任务时长`，向下取整：
+  - 每周工时默认 `168 h`（24×7 天，`agentProgress.scheduleWeekHours`）；
+  - 平均任务时长取历史上已完成卡片（评审 / 验收、已完成）从**领取（claim / delegate）到执行完成（execute / accept）**的时长均值；没有历史时用 `agentProgress.scheduleDefaultTaskHours`（默认 8 h）；
+  - 有效并发 = `min(团队并发上限, 成员数 × 每成员并发上限)`：`scheduleTeamConcurrency` 默认 4（3 常规槽 + 1 保留槽；0 = 不设团队上限），`scheduleAgentConcurrency` 默认 1（每名成员同时执行的任务数上限）。
+- **已占用容量** = 本周已完成（`done` 且验收时间落在本周，周一 00:00 起）+ 评审 / 验收 + 进行中 + 本周待办里已领取（有负责人）的卡片；剩余空位用于本周待办。
+- **排期动作**（自动或点「排期本周」）：先保留已领取的卡片；未领取的本周待办超过空位时，**最新的**超出卡片退回待办池；再从待办池按 FIFO 取最老的卡片补足空位。移动写入 `activity`（`type: schedule`），不写手动调整回传。
 
 ### 项目状态推导
 
@@ -93,12 +107,17 @@ English: A local-first VS Code dashboard combining the project progress Kanban (
 | `agentProgress.runLimit` | 200 | 读取的最近交付记录数。 |
 | `agentProgress.activeWindowHours` | 24 | 会话活跃时间窗口。 |
 | `agentProgress.runningWindowMinutes` | 30 | 会话在该分钟数内有实际活动时计为「运行中」，并计入「进行中」泳道。 |
-| `agentProgress.progressCheckSeconds` | 30 | 兜底检查间隔（秒），0 关闭。有会话运行或文件变化时不等它。 |
-| `agentProgress.activeCheckSeconds` | 20 | 有会话正在运行时额外复查的间隔（秒），0 关闭。 |
-| `agentProgress.watchSessionFiles` | `true` | 监听会话状态与团队记忆目录，文件写入后约 1–2 秒自动刷新。 |
+| `agentProgress.progressCheckSeconds` | 30 | 兜底检查间隔（秒），0 关闭。自动刷新最快每 30 秒一次。 |
+| `agentProgress.activeCheckSeconds` | 30 | 有会话正在运行时复查的间隔（秒），0 关闭。 |
+| `agentProgress.watchSessionFiles` | `true` | 监听会话状态与团队记忆目录，文件变化后自动刷新（最快每 30 秒一次）。 |
 | `agentProgress.refreshIntervalMinutes` | 5 | 已弃用，仅当未设置 `progressCheckSeconds` 时生效。 |
 | `agentProgress.taskBoardFile` | 空（全局存储） | 任务看板 JSON 路径；留空时使用扩展全局存储目录下的 `task-board.json`。 |
 | `agentProgress.githubRepo` | 空（禁用） | GitHub Issues 同步仓库 `owner/repo`，需本机 `gh` 已登录。 |
+| `agentProgress.scheduleAuto` | `true` | 任务看板变更或打开时自动按周容量把待办池排入本周待办；关闭后只点「排期本周」时排期。 |
+| `agentProgress.scheduleAgentConcurrency` | 1 | 每名团队成员（sub-agent）可同时执行的任务数上限。 |
+| `agentProgress.scheduleTeamConcurrency` | 4 | 团队可同时执行的任务数上限（3 常规槽 + 1 保留槽）；0 = 按成员数 × 每成员上限。 |
+| `agentProgress.scheduleDefaultTaskHours` | 8 | 没有历史任务时长时的默认单任务耗时（小时）。 |
+| `agentProgress.scheduleWeekHours` | 168 | 周容量计算的每周可用工时（24×7 = 168 小时）。 |
 
 ## 命令
 

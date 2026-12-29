@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { TaskBoard, TaskFeedbackEntry } from './core/taskBoardStore';
+import { TaskSchedulePlan } from './core/taskSchedule';
 import { TASK_BOARD_CSS, renderTaskBoardView } from './taskBoardView';
 import { LiveTodo, ProjectInfo, SessionRef, Snapshot, TaskBoardCard, TaskBoardSnapshot, TeamAgentRow, TeamSession, TeamSlot, TeamSnapshot, TeamTicket } from './types';
 
@@ -9,6 +10,7 @@ export type RenderOptions = {
   cspSource: string;
   board?: TaskBoard;
   feedback?: TaskFeedbackEntry[];
+  schedule?: TaskSchedulePlan;
 };
 
 const WIP_LIMIT = 3;
@@ -1045,6 +1047,7 @@ ${TASK_BOARD_CSS}
 <script nonce="${options.nonce}">
 const INITIAL_BOARD = ${scriptJson(options.board)};
 const INITIAL_FEEDBACK = ${scriptJson(options.feedback || [])};
+const INITIAL_SCHEDULE = ${scriptJson(options.schedule)};
 ${readClientScript()}
 </script>
 </body>
